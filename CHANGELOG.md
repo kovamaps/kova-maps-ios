@@ -5,6 +5,10 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by every Kova app, plus a build number per upload. Each upload gets a heading here (`## [1.0.0] build 5 - date`) and a tag (`ios-v1.0.0-b5`).
 
 ## [Unreleased]
+- Floor signs such as 1F, L3 and Piso 1 are read as floor numbers, so Zara at Siam Paragon shows once, on 1F. How a country usually counts its floors no longer splits a store in two by itself, and a chain mapped on two floors no longer decides how a mall's floors are numbered (#253).
+- A store Apple lists on the "Lower Level" goes on the floor below ground where a mall has one, and on the ground floor where it doesn't (#253).
+- A department store keeps its outline when Apple pins it at a far door and a café or counter inside it: tapping the outline opens the store (#255).
+- A floor plan on the phone is replaced by a newer copy from the backup server once it is two weeks old and the main server still can't find it (#255).
 - Enclosed malls such as Redi, Yorktown Center and Woodland Hills have their floor and the dimmed surroundings again. Only open-air centers such as Easton stand on the streets between their stores (#248).
 - Sister stores stay two stores: Ann Taylor and LOFT, Gap and GapKids, American Eagle and Aerie, a store and its outlet (#249).
 - A store opens when you tap its outline, and its name stands in it, when Apple pins it just outside or on the store next door, like Journeys at Easton. A store that has moved leaves its old outline to the one there now (#250).

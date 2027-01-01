@@ -537,7 +537,8 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
     /// or the listing matched to that one (`IndoorPOI.mappedID`), whose pin Apple may put on the walkway outside or on the
     /// store next door (#250). One each: of two listings matched to one store, the nearer. Not one pinned further off than
     /// `outlineReach` while another store stands in the outline: it has moved and the map is behind (Easton's Express is
-    /// across the street, and Louis Vuitton in its old unit). A listing matched to a store mapped as a point stands where that
+    /// across the street, and Louis Vuitton in its old unit). A counter in it isn't another store (`IndoorViewModel.isCounter`):
+    /// a department store pinned at its far door keeps its outline from its own café (#255). A listing matched to a store mapped as a point stands where that
     /// point is when its own pin is in no unit.
     static func seated(_ pois: [IndoorPOI], in units: [Unit], features: [IndoorFeature]) -> (pois: [IndoorPOI], outlines: [String: Int]) {
         let unitByID = Dictionary(units.indices.map { ("osm:\(units[$0].feature.id)", $0) }, uniquingKeysWith: { a, _ in a })
@@ -550,7 +551,7 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
             if nearest[index].map({ distance < $0.distance }) ?? true { nearest[index] = (poi.id, distance) }
         }
         let newcomers = pois.filter { [.shop, .food].contains($0.category) && !$0.floorIsGuess && unitByID[$0.mappedID ?? $0.id] == nil }
-        let linked = nearest.filter { index, own in own.distance <= outlineReach || !newcomers.contains { units[index].holds($0) } }
+        let linked = nearest.filter { index, own in own.distance <= outlineReach || !newcomers.contains { units[index].holds($0) && !IndoorViewModel.isCounter($0, in: units[index].feature) } }
         let outlines = Dictionary(linked.map { ($1.id, $0) }, uniquingKeysWith: { a, _ in a })
         let matched = Set(pois.compactMap(\.mappedID))
         let points = Dictionary(features.filter { $0.coordinates.count == 1 && matched.contains("osm:\($0.id)") }

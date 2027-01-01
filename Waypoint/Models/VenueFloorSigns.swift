@@ -66,6 +66,14 @@ enum VenueFloorSigns {
         ("SDF", .init(latitude: 38.1850, longitude: -85.7410)), ("HND", .init(latitude: 35.5500, longitude: 139.7792)),
     ]
 
+    /// Whether a place is at one of the airports in `numberedAsSigned`. MSP's box covers Mall of America too, which isn't.
+    static func isNumberedAsSigned(_ place: CLLocationCoordinate2D) -> Bool {
+        if let mall = mallOfAmerica, IndoorViewModel.metres(from: place, to: mall.center) <= mall.radius { return false }
+        return numberedAsSigned.contains {
+            abs($0.center.latitude - place.latitude) < 0.04 && abs($0.center.longitude - place.longitude) < 0.05
+        }
+    }
+
     // MSP's coarse airport box also covers Mall of America. Use the mall's own
     // footprint for its fixed numbering, independent of which tenant matches arrived.
     static func statedOffset(in outline: [CLLocationCoordinate2D], calibrated: Double?) -> Double? {
@@ -81,9 +89,7 @@ enum VenueFloorSigns {
     /// ground floor is 0 or G and the floor above it 1, as mapped.
     static func groundIsOne(at place: CLLocationCoordinate2D) -> Bool {
         if let mall = mallOfAmerica, IndoorViewModel.metres(from: place, to: mall.center) <= mall.radius { return true }
-        if numberedAsSigned.contains(where: {
-            abs($0.center.latitude - place.latitude) < 0.04 && abs($0.center.longitude - place.longitude) < 0.05
-        }) { return false }
+        if isNumberedAsSigned(place) { return false }
         let countsFromOne: [(south: Double, west: Double, north: Double, east: Double)] = [
             (32.53, -180, 72, -52),     // the US and Canada, then the US states along Mexico's border:
             (31.3, -114.8, 33, -52), (29.3, -104.6, 32, -52), (25.8, -99.4, 30, -52), (24.4, -97.1, 26, -79),
