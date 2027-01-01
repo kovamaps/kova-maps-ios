@@ -17,12 +17,12 @@ EXPECTED = {
     "Santa Monica Plaza": [0, 1],
     "The Greenery Mall": [0],
     "Throggs Neck Shopping Center": [0, 1],
-    "Port Angeles Wharf": [0, 1],
+    "Port Angeles Wharf": [0, 1, 2],
     "Solaris Vail": [0, 1],
     "9th & Front Shopping Platz": [0, 1],
     "Del Mar Highlands Town Center": [0, 1, 2],
     "Sunset Collection": [0, 1],
-    "Sunset Plaza Silver Lake": [1],
+    "Sunset Plaza Silver Lake": [1, 2],
 }
 # Left out: OpenStreetMap edits in these cells cite the venue's website or map, an emergency map, Google, Lyft, a
 # web search or another venue's map. The last four wait for a decision. Coors Field, Woodbridge Center and Cielo

@@ -14,7 +14,7 @@ EXPECTED = {
     "Tanger Kansas City at Legends": [0, 1, 2], "Design Center Santa Fe": [0, 1],
     "Salem Center North": [0, 1], "Salem Center South": [0, 1], "The Paseo": [0, 1], "Deerbrook Mall": [0, 1],
     "Eagle Rock Plaza": [-1, 1], "Mercado Central": [0, 1], "The Avenue Milwaukee": [0], "Mizner Park": [0, 1, 2, 3],
-    "Reed Opera House": [-1, 0, 0.5, 1, 2], "Gateway Mall": [0, 1], "Ballston Quarter": [-1, 0, 2],
+    "Reed Opera House": [-1, 0, 0.5, 1, 2], "Gateway Mall": [0, 1], "Ballston Quarter": [-1, 0, 1, 2, 7],
     "Tawa Gateway": [0, 1], "Metreon": [0, 1], "Town Center at Lake Forest Park": [0, 1], "Weller Court": [0, 1, 2],
     "Sawtelle Place": [0, 1, 2], "The Outlet Collection at Riverwalk": [0, 1],
 }
