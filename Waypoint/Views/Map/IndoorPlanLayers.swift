@@ -530,16 +530,50 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
         }
     }
 
-    /// Which unit each place stands in (the smallest holding it on one of its floors), and each
+    /// How far out of its outline a listing's pin may be when another store's is in it (`seated`), in metres.
+    static let outlineReach = 20.0
+
+    /// The places as they stand in the units, and which place's own outline a unit is, by unit index: the place mapped as it,
+    /// or the listing matched to that one (`IndoorPOI.mappedID`), whose pin Apple may put on the walkway outside or on the
+    /// store next door (#250). One each: of two listings matched to one store, the nearer. Not one pinned further off than
+    /// `outlineReach` while another store stands in the outline: it has moved and the map is behind (Easton's Express is
+    /// across the street, and Louis Vuitton in its old unit). A listing matched to a store mapped as a point stands where that
+    /// point is when its own pin is in no unit.
+    static func seated(_ pois: [IndoorPOI], in units: [Unit], features: [IndoorFeature]) -> (pois: [IndoorPOI], outlines: [String: Int]) {
+        let unitByID = Dictionary(units.indices.map { ("osm:\(units[$0].feature.id)", $0) }, uniquingKeysWith: { a, _ in a })
+        var nearest: [Int: (id: String, distance: Double)] = [:]
+        for poi in pois where poi.category != .gate {
+            guard let index = unitByID[poi.mappedID ?? poi.id] else { continue }
+            let ring = units[index].feature.coordinates
+            guard !Set(poi.floors).isDisjoint(with: units[index].feature.levels) else { continue }
+            let distance = IndoorViewModel.contains(ring, poi.coordinate) ? 0 : IndoorViewModel.boundaryDistance(ring, to: poi.coordinate)
+            if nearest[index].map({ distance < $0.distance }) ?? true { nearest[index] = (poi.id, distance) }
+        }
+        let newcomers = pois.filter { [.shop, .food].contains($0.category) && !$0.floorIsGuess && unitByID[$0.mappedID ?? $0.id] == nil }
+        let linked = nearest.filter { index, own in own.distance <= outlineReach || !newcomers.contains { units[index].holds($0) } }
+        let outlines = Dictionary(linked.map { ($1.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let matched = Set(pois.compactMap(\.mappedID))
+        let points = Dictionary(features.filter { $0.coordinates.count == 1 && matched.contains("osm:\($0.id)") }
+            .map { ("osm:\($0.id)", $0.centroid) }, uniquingKeysWith: { a, _ in a })
+        let seated = pois.map { poi in
+            guard let point = poi.mappedID.flatMap({ points[$0] }), !units.contains(where: { $0.holds(poi) }) else { return poi }
+            var poi = poi
+            poi.coordinate = point
+            return poi
+        }
+        return (seated, outlines)
+    }
+
+    /// Which unit each place stands in (its own outline, `seated`, else the smallest holding it on one of its floors), and each
     /// unit's own place: the one named like the unit, else the one nearest its middle. Apple's
     /// and OSM's places tint the bare rooms they stand in (Aventura maps 257 unnamed rooms) and
     /// tell an anchor's big unit from a kiosk's.
-    static func placesInUnits(_ units: [Unit], pois: [IndoorPOI]) -> (unitOf: [String: Int], primary: [Int: IndoorPOI]) {
+    static func placesInUnits(_ units: [Unit], pois: [IndoorPOI], outlines: [String: Int] = [:]) -> (unitOf: [String: Int], primary: [Int: IndoorPOI]) {
         var unitOf: [String: Int] = [:]
         var members: [Int: [IndoorPOI]] = [:]
         for poi in pois where poi.category != .gate && !poi.floors.isEmpty && !poi.floorIsGuess {
-            var best: Int?
-            for (index, unit) in units.enumerated() where unit.holds(poi) {
+            var best = outlines[poi.id]
+            for (index, unit) in units.enumerated() where outlines[poi.id] == nil && unit.holds(poi) {
                 if best.map({ unit.area < units[$0].area }) ?? true { best = index }
             }
             guard let best else { continue }
@@ -548,7 +582,7 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
         }
         var primary: [Int: IndoorPOI] = [:]
         for (index, inside) in members {
-            primary[index] = ownPlace(of: units[index].feature, among: inside)
+            primary[index] = ownPlace(of: units[index].feature, among: inside, outline: { outlines[$0.id] == index })
         }
         return (unitOf, primary)
     }
@@ -558,13 +592,15 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
     /// on the floor shown opens only that floor's. A place on several floors is matched floor by
     /// floor to the smallest unit holding it on that floor, so a store mapped on two floors
     /// stands in each floor's own unit, not only the one picked for its tier (`placesInUnits`).
-    static func placesByFloor(_ units: [Unit], pois: [IndoorPOI]) -> [Int: [Double: IndoorPOI]] {
+    static func placesByFloor(_ units: [Unit], pois: [IndoorPOI], outlines: [String: Int] = [:]) -> [Int: [Double: IndoorPOI]] {
         var members: [Int: [Double: [IndoorPOI]]] = [:]
         for poi in pois where poi.category != .gate && !poi.floors.isEmpty && !poi.floorIsGuess {
             for level in Set(poi.floors) {
-                var best: Int?
+                // Its own outline's floors; another unit has it on the floors that one isn't on.
+                let own = outlines[poi.id].flatMap { units[$0].feature.levels.contains(level) ? $0 : nil }
+                var best = own
                 for (index, unit) in units.enumerated()
-                where unit.feature.levels.contains(level) && unit.holds(poi, on: level) {
+                where own == nil && unit.feature.levels.contains(level) && unit.holds(poi, on: level) {
                     if best.map({ unit.area < units[$0].area }) ?? true { best = index }
                 }
                 if let best { members[best, default: [:]][level, default: []].append(poi) }
@@ -573,15 +609,16 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
         var result: [Int: [Double: IndoorPOI]] = [:]
         for (index, byLevel) in members {
             for (level, here) in byLevel {
-                if let own = ownPlace(of: units[index].feature, among: here) { result[index, default: [:]][level] = own }
+                if let own = ownPlace(of: units[index].feature, among: here, outline: { outlines[$0.id] == index }) { result[index, default: [:]][level] = own }
             }
         }
         return result
     }
 
-    /// The one named like the unit, else a store (before the restroom or cash machine whose pin
+    /// The one whose outline the unit is, else the one named like it, else a store (before the restroom or cash machine whose pin
     /// landed in it) nearest the unit's middle.
-    private static func ownPlace(of unit: IndoorFeature, among inside: [IndoorPOI]) -> IndoorPOI? {
+    private static func ownPlace(of unit: IndoorFeature, among inside: [IndoorPOI], outline: (IndoorPOI) -> Bool) -> IndoorPOI? {
+        if let itself = inside.first(where: outline) { return itself }
         if let name = unit.name, let named = inside.first(where: { IndoorViewModel.sameName($0.name, name) }) {
             return named
         }
@@ -610,20 +647,21 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
                                     isDark: Bool, context: [IndoorFeature] = [], buildings: [IndoorFeature] = [], key: String, prefix: String, everyFloor allFloors: Bool = false) -> Content {
         let palette = isDark ? IndoorPlanPalette.dark : .light
         let units = allFloors ? [] : features.compactMap(Unit.init)
-        let (unitOf, primary) = placesInUnits(units, pois: pois)
+        let (seatedPOIs, outlineOf) = seated(pois, in: units, features: features)
+        let (unitOf, primary) = placesInUnits(units, pois: seatedPOIs, outlines: outlineOf)
         // A unit's tint from the place in it, where its own tags don't say: an unnamed room, or
         // one named like the place. A named room is something of its own (Grand Central's
         // information booth), whatever pins landed in it.
         var placeCategory: [Int64: IndoorPOI.Category] = [:]
         for (index, poi) in primary where ![.service, .other].contains(poi.category) {
             let unit = units[index].feature
-            guard unit.name.map({ IndoorViewModel.sameName($0, poi.name) }) ?? true else { continue }
+            guard outlineOf[poi.id] == index || unit.name.map({ IndoorViewModel.sameName($0, poi.name) }) ?? true else { continue }
             placeCategory[unit.id] = poi.category
         }
         // The place each unit is on each of its floors, so a tap on a unit opens the place on
         // the floor shown (`unitPlace`).
         var placeOfUnit: [Int64: [Double: String]] = [:]
-        for (index, byFloor) in placesByFloor(units, pois: pois) {
+        for (index, byFloor) in placesByFloor(units, pois: seatedPOIs, outlines: outlineOf) {
             placeOfUnit[units[index].feature.id] = byFloor.mapValues(\.id)
         }
         // A mall building is a floor plate under every level, however few of its stores are mapped.
@@ -633,8 +671,9 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
             $0.isArea && !$0.levels.isEmpty && [.room, .shop, .amenity, .corridor].contains($0.kind)
         }
         // One plain building alone is a vacated store (Tanger Kansas City), not the mall's floor.
-        let hasSiteBuildings = context.filter { $0.subtype == IndoorFeature.siteBuilding }.count >= 2
-        let isBareSite = features.contains { $0.kind == .footprint && $0.isSite } && (pointsOnly || !buildings.isEmpty || hasSiteBuildings || isMostlyOutdoors(features))
+        let siteBuildings = context.count { $0.subtype == IndoorFeature.siteBuilding }
+        let hasSiteBuildings = siteBuildings >= 2
+        let isBareSite = features.contains { $0.kind == .footprint && $0.isSite } && (pointsOnly || !buildings.isEmpty || hasSiteBuildings || isMostlyOutdoors(features, hasBuildings: siteBuildings > 0))
         let siteWash = isDark ? "rgba(103,127,164,0.4)" : "rgba(208,221,239,0.4)"
         var shapes: [Feature] = []
         for building in buildings where building.coordinates.count >= 4 {
@@ -734,23 +773,44 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
                        images: images.values.sorted { $0.id < $1.id }, isDark: isDark)
     }
 
-    /// How much of a property line its fullest floor has to cover to be a building rather than a property. The open-air centers
-    /// cover 15% or less (Easton Town Center 7%, Outlets at Castle Rock 14%), the covered malls 36% or more.
+    /// How much of a property line its fullest floor has to cover to be a building rather than a property. Only asked where
+    /// `minimumStores` are outlined: the open-air centers mapped that fully cover 15% or less (Easton Town Center 7%, Outlets
+    /// at Castle Rock 14%, Short Pump 15%), but so do two enclosed malls (`opensOntoWalkways`).
     static let builtShare = 0.25
-    /// Open-air centers mapped so fully that their units cover more: Mizner Park and Whalers Village.
-    static let openAirSites: Set<Int64> = [919029300, 919029301, 647961171]
+    /// Fewer outlined stores than this say nothing of what the rest of the property is: Redi, Danbury Fair, Square One and
+    /// most other malls have under ten outlines and their stores as points, so they cover next to none of it (#248).
+    static let minimumStores = 20
+    /// Open-air centers their outlines don't give away: Mizner Park and Whalers Village are mapped so fully that they cover
+    /// more, and Ala Moana Center, Liverpool One and Coal Drops Yard have under `minimumStores`.
+    static let openAirSites: Set<Int64> = [919029300, 919029301, 647961171, 218572753, 1060162567, 500008118]
 
     /// Whether a mall known only by its property line is separate buildings with streets and lots between them, none of
-    /// which are mapped as the mall's: not one floor to pave it with (#211).
-    nonisolated static func isMostlyOutdoors(_ features: [IndoorFeature]) -> Bool {
+    /// which are mapped as the mall's: not one floor to pave it with (#211). An enclosed mall keeps its floor and the dim
+    /// around it, as does one whose stores are too thinly mapped to tell (#248), unless `hasBuildings`: a building of its own
+    /// is mapped on the property, which our cells have only where there are several.
+    nonisolated static func isMostlyOutdoors(_ features: [IndoorFeature], hasBuildings: Bool = false) -> Bool {
         let sites = features.filter { $0.kind == .footprint && $0.isSite }
         guard let site = sites.max(by: { IndoorViewModel.area(of: $0.coordinates) < IndoorViewModel.area(of: $1.coordinates) }) else { return false }
         if openAirSites.contains(site.id) { return true }
+        let stores = features.filter { $0.isArea && !$0.levels.isEmpty && [.room, .shop, .amenity].contains($0.kind) }
+        guard hasBuildings || stores.count >= minimumStores else { return false }
+        let walkways = features.filter { $0.isArea && !$0.levels.isEmpty && [.corridor, .area].contains($0.kind) }
         var built: [Double: Double] = [:]
-        for unit in features where unit.isArea && [.room, .shop, .amenity, .corridor, .area].contains(unit.kind) {
+        for unit in stores + walkways {
             for level in unit.levels { built[level, default: 0] += IndoorViewModel.area(of: unit.coordinates) }
         }
-        return (built.values.max() ?? 0) < builtShare * IndoorViewModel.area(of: site.coordinates)
+        return (built.values.max() ?? 0) < builtShare * IndoorViewModel.area(of: site.coordinates) && !opensOntoWalkways(stores, walkways)
+    }
+
+    /// Whether most stores stand on an indoor walkway of their floor, which only an enclosed mall's do: 96% at Yorktown Center
+    /// and about 70% at Woodland Hills Mall, whose property lines take in so much parking that they cover under 10% of it. At
+    /// the open-air centers it is 10% or less.
+    nonisolated private static func opensOntoWalkways(_ stores: [IndoorFeature], _ walkways: [IndoorFeature]) -> Bool {
+        guard !walkways.isEmpty else { return false }
+        let indoors = stores.count { store in
+            walkways.contains { !Set($0.levels).isDisjoint(with: store.levels) && IndoorViewModel.touches(store.coordinates, $0.coordinates, within: 1) }
+        }
+        return indoors * 2 > stores.count
     }
 
     /// How far past the venue the dimmed world reaches: further than the screen shows at the

@@ -512,6 +512,19 @@ actor IndoorMapService {
         if case .some(.some(let owner)) = provisionalOwners[cell], owner == id { provisionalOwners[cell] = .some(nil) }
     }
 
+    /// Whether the plan drawn stays rather than a final Pages copy, and until when R2 isn't asked again. R2's edge can 404 a
+    /// cell its own list names, for a while after a publish or for good; that is a refresh that failed, not word that R2
+    /// has dropped the cell, and Pages' nightly copy may be older than the plan on hand (#251). Only for a built plan of
+    /// something: Pages' is better than raw OpenStreetMap, an empty copy, or a stand-in or older answer of its own. An
+    /// expired list still counts: the next one settles it.
+    private func keepsOverPages(_ stored: Stored, for cell: Cell) -> Date? {
+        guard stored.fromPages, !stored.provisional, Self.usesManifest,
+              manifest.map({ Self.entry(in: $0, for: cell) }) == .listed,
+              cache[cell]?.isEmpty == false, !provisionalCells.contains(cell), !pagesSourced.contains(cell), !pagesFinal.contains(cell),
+              drawnData(cell).map(Self.isBuilt) == true else { return nil }
+        return misses[cell] ?? Self.now().addingTimeInterval(Self.missLifetime)
+    }
+
     /// Lands a CDN answer: R2's (or Pages', for a cell R2 doesn't carry) is final, a Pages
     /// stand-in provisional. Whether it landed: a stand-in never replaces a real (stale) copy
     /// already drawn; that is a failed refresh, and what's on screen stays.
@@ -825,6 +838,7 @@ actor IndoorMapService {
                 commit(empty.data, features: [], answersLandside: empty.landside, for: cell)
                 return
             }
+            if let until = keepsOverPages(stored, for: cell) { retryAfter[cell] = until; return }
             if !land(stored, for: cell) { noteFailure(cell, cdnOnly: true) }
         case .missing:
             // A list that arrived meanwhile may say it's empty: recorded as such.
@@ -1039,6 +1053,7 @@ actor IndoorMapService {
                     let empty = manifestEmptyData(cell)
                     return .answer(Fetched(features: [], hasLandside: empty.landside, data: empty.data))
                 }
+                if let until = keepsOverPages(published, for: cell) { return .kept(until: until) }
                 return land(published, for: cell) ? .landed : .nothing
             case .missing:
                 // Neither CDN has it: a Pages copy drawn meanwhile goes before Overpass is asked.

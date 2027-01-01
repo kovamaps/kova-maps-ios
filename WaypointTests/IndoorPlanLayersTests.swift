@@ -59,18 +59,21 @@ final class IndoorPlanLayersTests: XCTestCase {
 
     /// Easton Town Center: stores mapped as units, none of the buildings, and streets between them (#211).
     func testAnOpenAirMallsPropertyIsNotAFloorWhereOnlyItsStoresAreMapped() {
-        func plan(unitSide metres: Double) -> IndoorPlanLayers.Content {
+        func plan(unitSide metres: Double, stores count: Int = 20) -> IndoorPlanLayers.Content {
             let center = CLLocationCoordinate2D(latitude: 40.05, longitude: -82.91)
             var site = IndoorFeature(id: 1, kind: .footprint, name: "Town Center", levels: [], coordinates: IndoorViewModel.square(around: center, halfSide: 100), isArea: true, subtype: "mall")
             site.isSite = true
-            let store = IndoorFeature(id: 2, kind: .shop, name: "Gap", levels: [0], coordinates: IndoorViewModel.square(around: center, halfSide: metres), isArea: true)
-            return IndoorPlanLayers.content(features: [site, store], pois: [place("Gap", .shop, level: 0)], isAirport: false, isDark: false, key: "k", prefix: "p")
+            let stores = (0..<count).map { index in
+                IndoorFeature(id: Int64(2 + index), kind: .shop, name: "Gap", levels: [0], coordinates: IndoorViewModel.square(around: center, halfSide: metres), isArea: true)
+            }
+            return IndoorPlanLayers.content(features: [site] + stores, pois: [place("Gap", .shop, level: 0)], isAirport: false, isDark: false, key: "k", prefix: "p")
         }
-        let open = plan(unitSide: 30)   // 9% of the property
+        let open = plan(unitSide: 7)   // 20 stores, 10% of the property
         XCTAssertTrue(open.venue.isEmpty, "the streets around it aren't dimmed")
         XCTAssertEqual(open.shapes.first.flatMap { property($0, "fill")?.string }, "rgba(208,221,239,0.4)")
-        XCTAssertEqual(open.shapes.count, 2, "its stores are still drawn")
-        let covered = plan(unitSide: 70)   // 49%: one building with no building tag
+        XCTAssertEqual(open.shapes.count, 21, "its stores are still drawn")
+        XCTAssertFalse(plan(unitSide: 7, stores: 19).venue.isEmpty, "too few outlined to say what the rest is (#248)")
+        let covered = plan(unitSide: 16)   // 51%: one building with no building tag
         XCTAssertFalse(covered.venue.isEmpty)
         XCTAssertEqual(covered.shapes.first.flatMap { property($0, "fill")?.string }, IndoorPlanPalette.light.footprint)
     }
