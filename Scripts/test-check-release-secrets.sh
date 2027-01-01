@@ -152,6 +152,10 @@ expect fail "optional include, no extension, then a comment" '  #include?  "more
 expect fail "include with no space" '#include"more/mta.xcconfig"'
 expect fail "optional include with no space" '#include?"more/mta.xcconfig"'
 expect fail "include with a space after the #" '# include "more/mta.xcconfig"'
+printf '\357\273\277#include "mta.xcconfig"\n' > "$dir/more/marked-include.xcconfig"
+expect fail "include right after a byte order mark" '#include "more/marked-include.xcconfig"'
+printf '\357\273\277MTA_BUS_TIME_API_KEY = sample\n' > "$dir/more/marked.xcconfig"
+expect fail "included key right after a byte order mark" '#include "more/marked.xcconfig"'
 expect fail "included commented key" '#include "more/commented.xcconfig"'
 expect fail "included Google key under any name" '#include "more/leaky.xcconfig"'
 expect fail "included server key" '#include "more/server.xcconfig"'

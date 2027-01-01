@@ -57,6 +57,24 @@ final class IndoorPlanLayersTests: XCTestCase {
         XCTAssertEqual(plates.first.flatMap { property($0, "context")?.boolean }, true, "the plate takes no taps")
     }
 
+    /// Easton Town Center: stores mapped as units, none of the buildings, and streets between them (#211).
+    func testAnOpenAirMallsPropertyIsNotAFloorWhereOnlyItsStoresAreMapped() {
+        func plan(unitSide metres: Double) -> IndoorPlanLayers.Content {
+            let center = CLLocationCoordinate2D(latitude: 40.05, longitude: -82.91)
+            var site = IndoorFeature(id: 1, kind: .footprint, name: "Town Center", levels: [], coordinates: IndoorViewModel.square(around: center, halfSide: 100), isArea: true, subtype: "mall")
+            site.isSite = true
+            let store = IndoorFeature(id: 2, kind: .shop, name: "Gap", levels: [0], coordinates: IndoorViewModel.square(around: center, halfSide: metres), isArea: true)
+            return IndoorPlanLayers.content(features: [site, store], pois: [place("Gap", .shop, level: 0)], isAirport: false, isDark: false, key: "k", prefix: "p")
+        }
+        let open = plan(unitSide: 30)   // 9% of the property
+        XCTAssertTrue(open.venue.isEmpty, "the streets around it aren't dimmed")
+        XCTAssertEqual(open.shapes.first.flatMap { property($0, "fill")?.string }, "rgba(208,221,239,0.4)")
+        XCTAssertEqual(open.shapes.count, 2, "its stores are still drawn")
+        let covered = plan(unitSide: 70)   // 49%: one building with no building tag
+        XCTAssertFalse(covered.venue.isEmpty)
+        XCTAssertEqual(covered.shapes.first.flatMap { property($0, "fill")?.string }, IndoorPlanPalette.light.footprint)
+    }
+
     /// Carlsbad and Orange: plain buildings on the property line are its floor plates, on every level,
     /// even where a store outline has a floor. None is a venue, a floor or a place.
     func testAnOpenAirMallStandsOnItsBuildings() throws {
@@ -88,9 +106,11 @@ final class IndoorPlanLayersTests: XCTestCase {
         XCTAssertEqual(property(plate, "floors")?.string, IndoorPlanLayers.everyFloor)
         let line = try XCTUnwrap(content.shapes.first { property($0, "footprint")?.boolean == true })
         XCTAssertEqual(property(line, "fill")?.string, "rgba(208,221,239,0.4)", "lots and streets keep only the wash")
-        // A single plain building is a vacated store, so the plan stays as it was.
-        let lone = try XCTUnwrap(plan(Array(hood.planContext.prefix(1))).shapes.first { property($0, "footprint")?.boolean == true })
-        XCTAssertEqual(property(lone, "fill")?.string, IndoorPlanPalette.light.footprint)
+        // A single plain building is a vacated store (Tanger Kansas City), no floor plate; the lots around it aren't one either (#211).
+        let lone = plan(Array(hood.planContext.prefix(1)))
+        let ground = try XCTUnwrap(lone.shapes.first { property($0, "footprint")?.boolean == true })
+        XCTAssertEqual(property(ground, "fill")?.string, "rgba(208,221,239,0.4)")
+        XCTAssertFalse(lone.shapes.contains { property($0, "fill")?.string == IndoorPlanPalette.light.footprint })
     }
 
     /// By day the units are a muted blue-grey, as light as Apple's: no category is a yellow or an orange.

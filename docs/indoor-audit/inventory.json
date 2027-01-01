@@ -17986,6 +17986,498 @@
    "radius": null
   },
   {
+   "name": "Pinecrest Village Plaza",
+   "kind": "mall",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Pinecrest Village Plaza"
+   ],
+   "levels": [
+    0.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0
+   ],
+   "counts": {
+    "shop": 7,
+    "footprint": 1,
+    "shop_named": 5,
+    "food": 3,
+    "amenity": 3,
+    "amenity_named": 3,
+    "food_named": 2
+   },
+   "per_level": {
+    "0.0": {
+     "shop": 5,
+     "food": 3,
+     "amenity": 3
+    }
+   },
+   "bare_levels": [
+    0.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [
+    "no floor: shop  (way/435745188)",
+    "no floor: shop  (way/435745189)"
+   ],
+   "box": [
+    25.65328,
+    -80.32959,
+    25.65419,
+    -80.3284
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "San Gabriel Promenade",
+   "kind": "mall",
+   "cells": 2,
+   "cells_expected": 2,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "San Gabriel Promenade"
+   ],
+   "levels": [
+    0.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "shop": 4,
+    "shop_named": 4,
+    "food": 8,
+    "food_named": 8,
+    "amenity": 1,
+    "amenity_named": 1
+   },
+   "per_level": {
+    "0.0": {
+     "shop": 4,
+     "food": 8,
+     "amenity": 1
+    }
+   },
+   "bare_levels": [
+    0.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    34.1036,
+    -118.08776,
+    34.1048,
+    -118.08645
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Calle Real Center",
+   "kind": "mall",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Calle Real Center"
+   ],
+   "levels": [
+    0.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "food": 5,
+    "food_named": 5,
+    "shop": 5,
+    "shop_named": 5,
+    "amenity": 3,
+    "amenity_named": 3
+   },
+   "per_level": {
+    "0.0": {
+     "food": 5,
+     "shop": 5,
+     "amenity": 3
+    }
+   },
+   "bare_levels": [
+    0.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    34.44067,
+    -119.82476,
+    34.44097,
+    -119.82347
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Alhambra Courtyard",
+   "kind": "mall",
+   "cells": 4,
+   "cells_expected": 4,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Alhambra Courtyard"
+   ],
+   "levels": [
+    0.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0
+   ],
+   "counts": {
+    "shop": 12,
+    "footprint": 1,
+    "food": 5,
+    "food_named": 5,
+    "shop_named": 6,
+    "amenity": 3,
+    "amenity_named": 3
+   },
+   "per_level": {
+    "0.0": {
+     "food": 5,
+     "shop": 6,
+     "amenity": 3
+    }
+   },
+   "bare_levels": [
+    0.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [
+    "no floor: shop  (way/46903490)",
+    "no floor: shop  (way/46903491)",
+    "no floor: shop  (way/46903492)",
+    "no floor: shop  (way/46903497)",
+    "no floor: shop  (way/107437117)",
+    "no floor: shop  (way/107437174)"
+   ],
+   "box": [
+    34.09677,
+    -118.12434,
+    34.09884,
+    -118.12168
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "President Square",
+   "kind": "mall",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "President Square"
+   ],
+   "levels": [
+    0.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "amenity": 3,
+    "amenity_named": 3,
+    "food": 9,
+    "food_named": 9,
+    "shop": 11,
+    "shop_named": 11
+   },
+   "per_level": {
+    "0.0": {
+     "amenity": 3,
+     "food": 9,
+     "shop": 11
+    }
+   },
+   "bare_levels": [
+    0.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    34.12424,
+    -118.05941,
+    34.12519,
+    -118.05883
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Westminster Colony Plaza",
+   "kind": "mall",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Westminster Colony Plaza"
+   ],
+   "levels": [
+    0.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0
+   ],
+   "counts": {
+    "shop": 2,
+    "footprint": 1,
+    "food": 5,
+    "food_named": 5,
+    "amenity": 5,
+    "amenity_named": 5
+   },
+   "per_level": {
+    "0.0": {
+     "food": 5,
+     "amenity": 5
+    }
+   },
+   "bare_levels": [
+    0.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [
+    "no floor: shop  (way/47328802)",
+    "no floor: shop  (way/479263499)"
+   ],
+   "box": [
+    33.74504,
+    -117.96542,
+    33.74566,
+    -117.96369
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "University Commerce Center",
+   "kind": "mall",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "University Commerce Center"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "shop": 6,
+    "shop_named": 5,
+    "food": 2,
+    "food_named": 2,
+    "amenity": 3,
+    "amenity_named": 3
+   },
+   "per_level": {
+    "0.0": {
+     "shop": 6,
+     "food": 2,
+     "amenity": 2
+    },
+    "1.0": {
+     "amenity": 1
+    }
+   },
+   "bare_levels": [
+    0.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    39.05778,
+    -77.44661,
+    39.05834,
+    -77.44573
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Creekside Village Calabasas",
+   "kind": "mall",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Creekside Village Calabasas"
+   ],
+   "levels": [
+    0.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0
+   ],
+   "counts": {
+    "food": 4,
+    "food_named": 4,
+    "shop": 10,
+    "shop_named": 6,
+    "footprint": 1,
+    "amenity": 1,
+    "amenity_named": 1
+   },
+   "per_level": {
+    "0.0": {
+     "food": 4,
+     "shop": 5,
+     "amenity": 1
+    }
+   },
+   "bare_levels": [
+    0.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [
+    "no floor: shop  (way/461831283)",
+    "no floor: shop  (way/461831475)",
+    "no floor: shop  (way/461831731)",
+    "no floor: shop Rocket (way/461831856)",
+    "no floor: shop  (way/473049113)"
+   ],
+   "box": [
+    34.14402,
+    -118.70123,
+    34.1455,
+    -118.69823
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Calvert Village Marketplace",
+   "kind": "mall",
+   "cells": 2,
+   "cells_expected": 2,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Calvert Village Marketplace"
+   ],
+   "levels": [
+    0.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "shop": 11,
+    "shop_named": 10,
+    "food": 1,
+    "food_named": 1,
+    "amenity": 1,
+    "amenity_named": 1
+   },
+   "per_level": {
+    "0.0": {
+     "shop": 11,
+     "food": 1,
+     "amenity": 1
+    }
+   },
+   "bare_levels": [
+    0.0
+   ],
+   "stray_levels": [],
+   "duplicates": 1,
+   "issues": [
+    "duplicate 'safeway' on [0.0]: node/651032325 and node/7314163018 4 m apart"
+   ],
+   "box": [
+    38.54441,
+    -76.59204,
+    38.54585,
+    -76.58958
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
    "name": "Cigar Factory",
    "kind": "mall",
    "cells": 1,
@@ -62172,6 +62664,171 @@
     -87.88264,
     41.99351,
     -87.88188
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Manhattan Area Technical College",
+   "kind": "other",
+   "cells": 2,
+   "cells_expected": 2,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Manhattan Area Technical College"
+   ],
+   "levels": [
+    0.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "room": 67,
+    "wall": 1,
+    "restroom": 6,
+    "corridor": 6
+   },
+   "per_level": {
+    "0.0": {
+     "room": 66,
+     "restroom": 6,
+     "corridor": 6
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    39.19683,
+    -96.61624,
+    39.19814,
+    -96.61519
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "J.E.R. Chilton YMCA at Rockwall",
+   "kind": "other",
+   "cells": 1,
+   "cells_expected": 1,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "J.E.R. Chilton YMCA at Rockwall"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "area": 2,
+    "amenity": 2,
+    "amenity_named": 2,
+    "room": 17,
+    "corridor": 3
+   },
+   "per_level": {
+    "0.0": {
+     "area": 2,
+     "amenity": 2,
+     "room": 15,
+     "corridor": 2
+    },
+    "1.0": {
+     "room": 4,
+     "corridor": 1
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    32.94477,
+    -96.46049,
+    32.94531,
+    -96.45989
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Brier Creek Medical Complex",
+   "kind": "other",
+   "cells": 2,
+   "cells_expected": 2,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Brier Creek Medical Complex"
+   ],
+   "levels": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "unnamed_levels": [],
+   "unnamed_outline_levels": [],
+   "all_levels": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "amenity": 9,
+    "amenity_named": 9,
+    "shop": 1,
+    "shop_named": 1
+   },
+   "per_level": {
+    "0.0": {
+     "amenity": 4
+    },
+    "1.0": {
+     "amenity": 3
+    },
+    "2.0": {
+     "amenity": 2,
+     "shop": 1
+    }
+   },
+   "bare_levels": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    35.91753,
+    -78.78032,
+    35.91803,
+    -78.7799
    ],
    "center": null,
    "radius": null

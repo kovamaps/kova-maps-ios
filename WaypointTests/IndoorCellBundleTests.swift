@@ -2042,6 +2042,130 @@ final class IndoorCellBundleTests: XCTestCase {
 
     // MARK: Helpers
 
+    // MARK: Publishes since the copy was saved (#199)
+
+    private static func planBody(id: Int) -> String {
+        #"{"generator":"Scripts/fetch_indoor_venues.py","landside":true,"elements":[{"type":"node","id":\#(id),"lat":0,"lon":0,"tags":{"shop":"gift","level":"1"}}]}"#
+    }
+
+    /// Someone looked at a place before its plan was published: OpenStreetMap's raw answer was saved for 14 days.
+    /// The first list that names the cell brings the plan, and it is then kept.
+    func testARawCopyGivesWayOnceTheVenueIsPublished() async throws {
+        IndoorMapService.usesManifest = true
+        try writeManifest(#"{"version":1,"rev":"a","cells":{}}"#)
+        let cell = Cell(row: 400, column: 400)
+        CDNStub.respond = { request in
+            request.url?.host?.contains("kovamaps.com") == true ? .init(status: 404) : .init(body: Self.overpassBody(id: 5))
+        }
+        let before = makeService()
+        _ = await before.load(cell)
+        XCTAssertEqual(IndoorMapService.stored(cell)?.features.map(\.id), [5])
+        XCTAssertEqual(IndoorMapService.stored(cell)?.provisional, false, "saved as final")
+        await before.shutdown()
+
+        try writeManifest(#"{"version":1,"rev":"b","cells":{"400_400":true}}"#)
+        CDNStub.reset()
+        CDNStub.respond = { request in
+            request.url?.host == "tiles.kovamaps.com" ? .init(body: Self.planBody(id: 9)) : .init(status: 500)
+        }
+        for _ in 0..<2 {   // and the launch after that
+            let service = makeService()
+            _ = await service.load(cell)
+            let ids = await service.cachedFeatures(in: [cell]).map(\.id)
+            XCTAssertEqual(ids, [9], "the published plan")
+            await service.shutdown()
+        }
+        XCTAssertEqual(tilesCount(), 1, "asked once")
+        XCTAssertEqual(overpassCount(), 0)
+    }
+
+    /// The same for a neighbor of the cell in view, which only the CDN is asked about.
+    func testANeighborsRawCopyGivesWayToo() async throws {
+        IndoorMapService.usesManifest = true
+        try writeManifest(#"{"version":1,"rev":"a","cells":{}}"#)
+        let cell = Cell(row: 401, column: 401)
+        CDNStub.respond = { request in
+            request.url?.host?.contains("kovamaps.com") == true ? .init(status: 404) : .init(body: Self.overpassBody(id: 5))
+        }
+        _ = await makeService().load(cell)
+        try writeManifest(#"{"version":1,"rev":"b","cells":{"401_401":true}}"#)
+        CDNStub.respond = { request in
+            request.url?.host == "tiles.kovamaps.com" ? .init(body: Self.planBody(id: 9)) : .init(status: 500)
+        }
+        let service = makeService()
+        await service.loadNeighboursFromCDN([cell])
+        let ids = await service.cachedFeatures(in: [cell]).map(\.id)
+        XCTAssertEqual(ids, [9])
+    }
+
+    /// Named by the list, but R2 can't be reached: the raw copy stays drawn and final, and Overpass isn't asked for it again.
+    func testARawCopyStaysWhileThePublishedPlanCantBeReached() async throws {
+        IndoorMapService.usesManifest = true
+        try writeManifest(#"{"version":1,"rev":"a","cells":{}}"#)
+        let cell = Cell(row: 402, column: 402)
+        CDNStub.respond = { request in
+            request.url?.host?.contains("kovamaps.com") == true ? .init(status: 404) : .init(body: Self.overpassBody(id: 5))
+        }
+        _ = await makeService().load(cell)
+        try writeManifest(#"{"version":1,"rev":"b","cells":{"402_402":true}}"#)
+        CDNStub.reset()
+        let service = makeService()
+        _ = await service.load(cell)
+        let ids = await service.cachedFeatures(in: [cell]).map(\.id)
+        XCTAssertEqual(ids, [5])
+        XCTAssertEqual(overpassCount(), 0)
+        CDNStub.respond = { request in request.url?.host == "tiles.kovamaps.com" ? .init(body: Self.planBody(id: 9)) : .init(status: 500) }
+        IndoorMapService.now = { Date().addingTimeInterval(IndoorMapService.retryDelay + 1) }
+        _ = await service.load(cell)
+        let later = await service.cachedFeatures(in: [cell]).map(\.id)
+        XCTAssertEqual(later, [9], "asked again after the retry delay")
+    }
+
+    /// A published cell that changes (a venue added to it) is fetched again at the next publish, once, and one on screen
+    /// without waiting for the camera to move.
+    func testAPublishedCellIsRefreshedAtTheNextPublish() async throws {
+        IndoorMapService.usesManifest = true
+        try writeManifest(#"{"version":1,"rev":"a","cells":{"403_403":true}}"#)
+        let cell = Cell(row: 403, column: 403), start = Date()
+        IndoorMapService.now = { start }
+        CDNStub.respond = { request in request.url?.host == "tiles.kovamaps.com" ? .init(body: Self.planBody(id: 1)) : .init(status: 500) }
+        let service = makeService(), retried = Retried()
+        await service.onRetry { retried.add($0) }
+        await service.keepOnScreen([cell], order: 1)
+        _ = await service.load(cell)
+        _ = await service.load(cell)
+        XCTAssertEqual(tilesCount(), 1)
+
+        CDNStub.respond = { request in
+            if request.url?.lastPathComponent == "index.json" { return .init(body: #"{"version":1,"rev":"b","cells":{"403_403":true}}"#) }
+            return request.url?.host == "tiles.kovamaps.com" ? .init(body: Self.planBody(id: 2)) : .init(status: 500)
+        }
+        IndoorMapService.now = { start.addingTimeInterval(IndoorMapService.manifestLifetime + 1) }
+        await service.manifestSettled()
+        XCTAssertEqual(retried.cells, [cell])
+        _ = await service.load(cell)
+        _ = await service.load(cell)
+        let ids = await service.cachedFeatures(in: [cell]).map(\.id)
+        XCTAssertEqual(ids, [2])
+        XCTAssertEqual(tilesCount(), 3, "the first copy, the list and the new copy")
+    }
+
+    /// A new install's first cells land moments before the first list does: they aren't fetched twice.
+    func testAFirstLaunchsCopiesArentFetchedTwice() async throws {
+        IndoorMapService.usesManifest = true
+        let cell = Cell(row: 404, column: 404)
+        CDNStub.respond = { request in
+            if request.url?.lastPathComponent == "index.json" { return .init(body: #"{"version":1,"rev":"a","cells":{"404_404":true}}"#, gate: "list") }
+            return request.url?.host == "tiles.kovamaps.com" ? .init(body: Self.planBody(id: 1)) : .init(status: 500)
+        }
+        let service = makeService()
+        _ = await service.load(cell)
+        CDNStub.open("list")
+        await service.manifestSettled()
+        _ = await service.load(cell)
+        XCTAssertEqual(tilesCount(), 2, "the cell and the list")
+    }
+
     final class Retried: @unchecked Sendable {
         private let lock = NSLock()
         private var _cells: Set<IndoorMapService.Cell> = []
