@@ -54,7 +54,7 @@ final class IndoorFollowUpFixTests: XCTestCase {
 
     func testAnEnclosedMallKeepsItsFloor() throws {
         for (name, id, place) in [
-            ("Redi", 1449865954, (60.18692, 24.97931)), ("Danbury Fair", 11673986, (41.38043, -73.48068)),
+            ("Redi", 1449865954, (60.18692, 24.97931)), ("Danbury Fair", 1_167_398_600, (41.38043, -73.48068)),
             ("Square One", 680646318, (43.59299, -79.64402)), ("Clackamas Town Center", 32206457, (45.43560, -122.57351)),
             ("Governor's Square", 518565737, (30.43660, -84.25375)), ("Mall of the Emirates", 175115425, (25.11754, 55.20039)),
             ("Melbourne Central", 109230466, (-37.81094, 144.96330)), ("SM Megamall", 789037700, (14.58390, 121.05618)),
@@ -62,6 +62,21 @@ final class IndoorFollowUpFixTests: XCTestCase {
             ("Woodland Hills Mall", 1968624800, (36.06411, -95.88160)), ("Yorktown Center", 221421618, (41.84026, -88.00726))
         ] as [(String, Int64, (Double, Double))] {
             XCTAssertTrue(try standsOnAFloor(id, place), name)
+        }
+    }
+
+    /// Danbury Fair is drawn on its building, a relation (whose rings are numbered from its id times 100), not on its
+    /// property line: an enclosed mall with its floor and the dim around it, and its parking lots left as the map has them (#254).
+    func testDanburyFairsParkingLotIsNotFloor() throws {
+        let content = try plan(ofMall: 1_167_398_600, at: (41.38043, -73.48068))
+        let outline = try XCTUnwrap(content.shapes.first { $0.identifier == .string("1167398600") })
+        XCTAssertEqual(text(outline, "fill"), IndoorPlanPalette.light.footprint)
+        XCTAssertEqual(content.venue.compactMap { text($0, "role") }, ["mask", "slab"])
+        guard case .polygon(let floor)? = outline.geometry else { return XCTFail("no floor") }
+        let ring = floor.coordinates[0]
+        XCTAssertTrue(IndoorViewModel.contains(ring, CLLocationCoordinate2D(latitude: 41.3803, longitude: -73.4806)))
+        for lot in [(41.3780, -73.4805), (41.3830, -73.4790), (41.3795, -73.4765)] {
+            XCTAssertFalse(IndoorViewModel.contains(ring, CLLocationCoordinate2D(latitude: lot.0, longitude: lot.1)), "\(lot)")
         }
     }
 
