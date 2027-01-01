@@ -596,7 +596,10 @@ final class IndoorViewModel {
             }
         }
         for row in unmatched {
-            if let twin = mappedTwin(of: row, among: (byName[nameKey(row.name)] ?? []).filter { !taken.contains($0.id) }) {
+            if let twin = mappedTwin(of: row, among: (byName[nameKey(row.name)] ?? []).filter { place in
+                // One kept apart from it for its stated floor is another branch (#251).
+                !taken.contains(place.id) && (row.statedFloor == nil || place.floors.isEmpty || !Set(row.floors).isDisjoint(with: place.floors))
+            }) {
                 taken.insert(twin.id)
             }
         }
@@ -610,12 +613,14 @@ final class IndoorViewModel {
 
     /// The mapped place an Apple listing is: the nearest of its name within 60 m. The nearest, not
     /// the first: JFK's Terminal 4 has two Eatalys 20 m apart.
-    nonisolated static func mappedTwin(of place: IndoorPOI, among mapped: [IndoorPOI]) -> IndoorPOI? {
+    /// Not one on another floor than its address states (`numbering`): that is another branch of it (#251).
+    nonisolated static func mappedTwin(of place: IndoorPOI, among mapped: [IndoorPOI], numbering: FloorNumbering = .unknown) -> IndoorPOI? {
         mapped.lazy
             .filter { isWithin(60, $0.coordinate, place.coordinate) }
             .map { (poi: $0, distance: metres(from: $0.coordinate, to: place.coordinate)) }
             .filter { $0.distance < 60 }
             .filter { sameName(unqualified($0.poi.name), place.name) }
+            .filter { numbering.allows($0.poi.floors, stated: place.statedFloor, basement: true) }
             .min { $0.distance < $1.distance }?.poi
     }
 
@@ -626,15 +631,13 @@ final class IndoorViewModel {
     /// spot of its own may be a second branch OpenStreetMap doesn't have (#228). Nor may the pin be in a store that
     /// often has a branch of it inside (`branchesInside`). By the listing's index.
     nonisolated static func misplacedTwins(of places: [IndoorPOI], matched: [IndoorPOI?], addressPins: Set<Int>, branchesInside: Set<Int> = [],
-                                           among mappedByName: [String: [IndoorPOI]]) -> [Int: IndoorPOI] {
+                                           among mappedByName: [String: [IndoorPOI]], numbering: FloorNumbering = .unknown) -> [Int: IndoorPOI] {
         let listed = Dictionary(grouping: places.indices) { nameKey(places[$0].name) }
         var twins: [Int: IndoorPOI] = [:]
         for (key, indices) in listed where !key.isEmpty && indices.count == 1 {
             guard matched[indices[0]] == nil, addressPins.contains(indices[0]), !branchesInside.contains(indices[0]), let mapped = mappedByName[key], mapped.count == 1,
                   !IndoorPOI.genericNames.contains(places[indices[0]].name.lowercased()) else { continue }
-            // An address's Level 1 is 1 on the map, or 0 where the map counts from there. Never 2.
-            if let stated = places[indices[0]].statedFloor, !mapped[0].floors.isEmpty,
-               !mapped[0].floors.contains(where: { $0 == Double(stated) || (stated > 0 && $0 == Double(stated - 1)) }) { continue }
+            guard numbering.allows(mapped[0].floors, stated: places[indices[0]].statedFloor) else { continue }
             twins[indices[0]] = mapped[0]
         }
         return twins
@@ -1623,16 +1626,16 @@ final class IndoorViewModel {
     }
 
     /// Two outlines sharing a wall, or within 15 m of each other.
-    nonisolated static func touches(_ a: [CLLocationCoordinate2D], _ b: [CLLocationCoordinate2D]) -> Bool {
+    nonisolated static func touches(_ a: [CLLocationCoordinate2D], _ b: [CLLocationCoordinate2D], within reach: Double = 15) -> Bool {
         guard a.count >= 4, b.count >= 4 else { return false }
-        // Boxes grown by 15 m (0.00014° of latitude, more in longitude) that don't meet: they don't touch.
-        let latPad = 0.00014, lonPad = latPad / max(0.2, cos(a[0].latitude * .pi / 180))
+        // Boxes grown by the reach (15 m is 0.00014° of latitude, more in longitude) that don't meet: they don't touch.
+        let latPad = reach / 107_000, lonPad = latPad / max(0.2, cos(a[0].latitude * .pi / 180))
         let aLat = a.map(\.latitude), aLon = a.map(\.longitude), bLat = b.map(\.latitude), bLon = b.map(\.longitude)
         guard let aS = aLat.min(), let aN = aLat.max(), let aW = aLon.min(), let aE = aLon.max(),
               let bS = bLat.min(), let bN = bLat.max(), let bW = bLon.min(), let bE = bLon.max(),
               aS - latPad <= bN, bS - latPad <= aN, aW - lonPad <= bE, bW - lonPad <= aE else { return false }
-        return b.contains { contains(a, $0) || boundaryDistance(a, to: $0) < 15 }
-            || a.contains { contains(b, $0) || boundaryDistance(b, to: $0) < 15 }
+        return b.contains { contains(a, $0) || boundaryDistance(a, to: $0) < reach }
+            || a.contains { contains(b, $0) || boundaryDistance(b, to: $0) < reach }
     }
 
     /// Called when a directory row is tapped, before the camera flies there.
@@ -2032,23 +2035,21 @@ final class IndoorViewModel {
         // One store Apple lists twice is dropped here, not in `applePlaces`: the next answer may bring the better one.
         let repeated = fixesListings && venueLevels.count < 2 ? Self.repeatedListings(in: self.applePlaces, mappedByName: osmByName) : []
         let applePlaces = self.applePlaces.indices.filter { !repeated.contains($0) }.map { self.applePlaces[$0] }
-        let near = applePlaces.map { Self.mappedTwin(of: $0, among: osmByName[Self.nameKey($0.name)] ?? []) }
         let addressPins = fixesListings ? Self.addressPins(of: applePlaces, stores: mapped) : []
         let branchesInside = fixesListings ? Self.branchesInside(of: applePlaces, stores: mapped) : []
-        let far = fixesListings ? Self.misplacedTwins(of: applePlaces, matched: near, addressPins: addressPins,
-                                                      branchesInside: branchesInside, among: osmByName) : [:]
-        // Then the ones the two maps name a little differently (#235).
-        let loose = fixesListings ? Self.looseTwins(of: applePlaces, matched: applePlaces.indices.map { near[$0] ?? far[$0] },
-                                                    among: osm, venueNames: venueNames(in: mapped)) : (twins: [:], covered: [])
-        let twins = applePlaces.indices.map { near[$0] ?? far[$0] ?? loose.twins[$0] }
-        // How this venue numbers its floors against the addresses' "Level 2", from the places
-        // that have both.
-        // One vote per mapped place: two Apple listings of one store are one piece of evidence.
-        var voted = Set<String>()
-        let calibrated = StatedFloor.calibratedOffset(zip(applePlaces, twins).compactMap { place, twin in
-            guard let stated = place.statedFloor, let twin, !twin.floors.isEmpty, voted.insert(twin.id).inserted else { return nil }
-            return (stated, twin.floors)
-        })
+        let venueNames = venueNames(in: mapped)
+        func match(_ numbering: FloorNumbering) -> (far: [Int: IndoorPOI], covered: Set<Int>, twins: [IndoorPOI?]) {
+            let near = applePlaces.map { Self.mappedTwin(of: $0, among: osmByName[Self.nameKey($0.name)] ?? [], numbering: numbering) }
+            let far = fixesListings ? Self.misplacedTwins(of: applePlaces, matched: near, addressPins: addressPins,
+                                                          branchesInside: branchesInside, among: osmByName, numbering: numbering) : [:]
+            // Then the ones the two maps name a little differently (#235).
+            let loose = fixesListings ? Self.looseTwins(of: applePlaces, matched: applePlaces.indices.map { near[$0] ?? far[$0] },
+                                                        among: osm, venueNames: venueNames, numbering: numbering) : (twins: [:], covered: [])
+            return (far, loose.covered, applePlaces.indices.map { near[$0] ?? far[$0] ?? loose.twins[$0] })
+        }
+        var matches = match(.unknown)
+        // How this venue numbers its floors against the addresses' "Level 2", from the places that have both.
+        let calibrated = Self.calibratedOffset(zip(applePlaces, matches.twins))
         let offset = VenueFloorSigns.statedOffset(in: venueBoundary, calibrated: calibrated)
         statedFloorOffset = offset
         // Where the ground floor is 0, an address's "Level 2" is the map's 2 (`StatedFloor.level`).
@@ -2056,7 +2057,11 @@ final class IndoorViewModel {
         let statedOffset = offset ?? (countsGroundAsOne ? nil : 0)
         // A mall's stores with no outline round them have only each other to go by.
         let floorNames = venueID.map { neighbourhood.floorNames[$0] ?? [:] } ?? IndoorFloorNames.names(in: mapped, floors: venueLevels)
-        for (index, (place, twin)) in zip(applePlaces, twins).enumerated() where !loose.covered.contains(index) {
+        // Once that is known, a listing is only ever the mapped store on its own floor (#251).
+        let numbering = FloorNumbering(venueLevels: venueLevels, offset: statedOffset, names: floorNames)
+        if applePlaces.contains(where: { $0.statedFloor.flatMap(numbering.level) != nil }) { matches = match(numbering) }
+        let (far, covered, twins) = matches
+        for (index, (place, twin)) in zip(applePlaces, twins).enumerated() where !covered.contains(index) {
             if twin == nil, Self.isAboveVenue(place, venueLevels: venueLevels, offset: statedOffset, names: floorNames) { continue }
             if let twin { matchedOSM.insert(twin.id) }
             let resolved = Self.resolvedFloors(for: place, twin: twin, mapped: mapped, osm: osm,
@@ -2078,6 +2083,7 @@ final class IndoorViewModel {
                                 hint: place.hint ?? twin?.hint)
             poi.floorIsGuess = host == nil && resolved.source == .mainFloor && venueLevels.count > 1
             poi.mappedID = twin?.id
+            poi.statedFloor = place.statedFloor
             poi.categoryIsGuess = isRoom
             merged.append(poi)
         }
@@ -2097,6 +2103,19 @@ final class IndoorViewModel {
     private func venueNames(in mapped: [IndoorFeature]) -> [String] {
         [knownVenue?.name, knownVenue?.shortName].compactMap { $0 }
             + mapped.filter { $0.kind == .footprint && $0.id == venueID }.compactMap(\.name)
+    }
+
+    /// `StatedFloor.calibratedOffset` from listings and their mapped twins. One vote per mapped place: two Apple listings of
+    /// one store are one piece of evidence, and none when they state different floors, since one of them is another branch.
+    nonisolated static func calibratedOffset(_ pairs: some Sequence<(IndoorPOI, IndoorPOI?)>) -> Double? {
+        var votes: [String: (stated: Set<Int>, levels: [Double])] = [:]
+        for (place, twin) in pairs {
+            guard let stated = place.statedFloor, let twin, !twin.floors.isEmpty else { continue }
+            votes[twin.id, default: ([], twin.floors)].stated.insert(stated)
+        }
+        return StatedFloor.calibratedOffset(votes.values.compactMap { vote in
+            vote.stated.count == 1 ? vote.stated.first.map { ($0, vote.levels) } : nil
+        })
     }
 
     /// Whether an Apple place is a hall's room (`isRoomName`) that Apple lists under nothing better: it keeps

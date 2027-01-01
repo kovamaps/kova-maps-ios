@@ -511,7 +511,9 @@ final class OffsetFloorSignTests: XCTestCase {
         let counts = IndoorDirectoryView.countsFromZero(in: model.directoryPOIs, settled: model.directoryCountsFromZero)
         XCTAssertEqual(IndoorDirectoryView.floorLabel(for: store, countsFromZero: counts), "Level 5")
         XCTAssertFalse(model.directoryPOIs.contains { $0.name == "Tower Office" })
-        XCTAssertEqual(model.directoryPOIs.first { $0.id == "apple:Shop 00" }?.floors, [-2], "its mapped twin knows better than its address")
+        // Signed 1 on the map and "Level 5" in the address: two branches, since the signs say which floor is which (#251).
+        XCTAssertEqual(model.directoryPOIs.first { $0.id == "apple:Shop 00" }?.floors, [2])
+        XCTAssertEqual(model.directoryPOIs.first { $0.id == "osm:100" }?.floors, [-2])
 
         XCTAssertNotEqual(model.selectedLevel, 2)
         model.focus(on: store)

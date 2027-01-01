@@ -909,7 +909,7 @@ struct IndoorPOI: Identifiable, Sendable {
     let category: Category
     /// Nil when the source didn't say which floor (Apple's place data has no floor field).
     let level: Double?
-    let coordinate: CLLocationCoordinate2D
+    var coordinate: CLLocationCoordinate2D
     var additionalLevels: [Double] = []
     /// Apple's raw category or OSM's `shop`/`amenity` value — picks the icon (shirt, cocktail…).
     var hint: String? = nil
@@ -939,7 +939,8 @@ struct IndoorPOI: Identifiable, Sendable {
     /// What its building's signs call its floors, where that isn't the number ("3A" for 3.5).
     var floorNames: [Double: String] = [:]
     /// The mapped place an Apple listing was matched to (`IndoorViewModel.mappedTwin`), so the
-    /// airport's directory leaves out that one and not another of the same name.
+    /// airport's directory leaves out that one and not another of the same name, and a tap on its outline opens the
+    /// listing wherever Apple pins it (`IndoorPlanLayers.seated`).
     var mappedID: String? = nil
 
     /// A cash machine, as OpenStreetMap or Apple says it (Apple's word is kept when the two are

@@ -70,7 +70,7 @@ extension IndoorViewModel {
     /// `covered`: listings to leave out, because the map has their parts on their own ("3 Rivers Restaurant And Lounge" is
     /// mapped as "3 Rivers Restaurant" and "3 Rivers Lounge"), or because the listing is the center itself.
     nonisolated static func looseTwins(of places: [IndoorPOI], matched: [IndoorPOI?], among mapped: [IndoorPOI],
-                                       venueNames: [String]) -> (twins: [Int: IndoorPOI], covered: Set<Int>) {
+                                       venueNames: [String], numbering: FloorNumbering = .unknown) -> (twins: [Int: IndoorPOI], covered: Set<Int>) {
         let taken = Set(matched.compactMap { $0?.id }), listed = Set(places.map { nameKey($0.name) })
         // A mapped store that Apple lists by its very name elsewhere is that one.
         let free = mapped.filter { [.food, .shop].contains($0.category) && !taken.contains($0.id) && !listed.contains(nameKey($0.name)) }
@@ -89,8 +89,7 @@ extension IndoorViewModel {
             let near = free.compactMap { store -> (store: IndoorPOI, distance: Double)? in
                 let distance = metres(from: store.coordinate, to: place.coordinate)
                 guard distance < looseReach, isOneKind(place, store), isLooselySame(name, store.name, others: others) else { return nil }
-                if let stated = place.statedFloor, !store.floors.isEmpty,
-                   !store.floors.contains(where: { $0 == Double(stated) || (stated > 0 && $0 == Double(stated - 1)) }) { return nil }
+                guard numbering.allows(store.floors, stated: place.statedFloor) else { return nil }
                 return (store, distance)
             }
             if near.count > 1, Set(near.map { nameKey($0.store.name) }).count > 1 {
@@ -142,7 +141,10 @@ extension IndoorViewModel {
         "vet", "veterinary", "hospital", "bank", "atm", "salon", "spa", "nails", "pickup", "delivery", "returns", "rental", "service", "services",
         "repair", "kids", "baby", "babies", "men", "mens", "women", "womens", "home", "pets", "outlet", "factory", "express", "warehouse", "rack",
         "pink", "liquor", "liquors", "wine", "spirits", "jewelry", "beauty", "mobile", "portrait", "studio", "travel", "money", "geek", "center", "north",
-        "south", "east", "west", "upstairs", "downstairs"
+        "south", "east", "west", "upstairs", "downstairs",
+        // Sister brands and a brand's own lines (#249): Ann Taylor LOFT, Saks Fifth Avenue OFF 5TH, Pottery Barn Teen.
+        "loft", "off", "outlets", "clearance", "aerie", "offline", "underwear", "child", "children", "childrens", "kid", "teen", "teens",
+        "junior", "juniors", "boys", "girl", "girls", "toddler", "infant", "petite", "petites"
     ]
 
     /// Whether two names are one business's, told apart by a few words: one begins with all of the other. The words it adds

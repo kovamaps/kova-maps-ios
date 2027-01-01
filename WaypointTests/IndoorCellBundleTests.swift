@@ -2150,6 +2150,67 @@ final class IndoorCellBundleTests: XCTestCase {
         XCTAssertEqual(tilesCount(), 3, "the first copy, the list and the new copy")
     }
 
+    /// R2 lists the cell but its edge answers 404 when the next publish has it asked for again: the plan on hand stays, in
+    /// view or as a neighbor, and isn't swapped for Pages' older copy. R2's new one is taken once it is there (#251).
+    func testARefreshR2MissesKeepsThePlanOverAnOlderPagesCopy() async throws {
+        for asNeighbor in [false, true] {
+            IndoorMapService.usesManifest = true
+            IndoorMapService.pagesHedgeDelay = asNeighbor ? savedHedge : 0   // Pages answers first, or is asked after the 404
+            let cell = Cell(row: asNeighbor ? 406 : 405, column: 405), start = Date()
+            let key = "\(cell.row)_\(cell.column)"
+            func load(_ service: IndoorMapService) async -> [Int64] {
+                if asNeighbor { await service.loadNeighboursFromCDN([cell]) } else { _ = await service.load(cell) }
+                return await service.cachedFeatures(in: [cell]).map(\.id)
+            }
+            IndoorMapService.now = { start }
+            try writeManifest(#"{"version":1,"rev":"a","cells":{"\#(key)":true}}"#)
+            CDNStub.respond = { request in request.url?.host == "tiles.kovamaps.com" ? .init(body: Self.planBody(id: 2)) : .init(status: 500) }
+            let first = await load(makeService())
+            XCTAssertEqual(first, [2])
+
+            try writeManifest(#"{"version":1,"rev":"b","cells":{"\#(key)":true}}"#)
+            CDNStub.reset()
+            CDNStub.respond = { request in
+                request.url?.host == "tiles.kovamaps.com" ? .init(status: 404, delay: asNeighbor ? 0 : 0.2) : .init(body: Self.planBody(id: 1))
+            }
+            let service = makeService()
+            for _ in 0..<2 {
+                let ids = await load(service)
+                XCTAssertEqual(ids, [2], "not Pages' older copy")
+            }
+            XCTAssertEqual(tilesCount(), 1, "asked once for now")
+            XCTAssertEqual(overpassCount(), 0)
+            XCTAssertEqual(IndoorMapService.stored(cell)?.features.map(\.id), [2])
+            XCTAssertEqual(IndoorMapService.stored(cell)?.fromPages, false)
+
+            CDNStub.respond = { request in request.url?.host == "tiles.kovamaps.com" ? .init(body: Self.planBody(id: 3)) : .init(body: Self.planBody(id: 1)) }
+            IndoorMapService.now = { start.addingTimeInterval(IndoorMapService.missLifetime + 1) }
+            let later = await load(service)
+            XCTAssertEqual(later, [3], "R2's new copy")
+        }
+    }
+
+    /// A cell R2's list has dropped is Pages' to answer, as before.
+    func testACellR2DroppedComesFromPages() async throws {
+        IndoorMapService.usesManifest = true
+        let cell = Cell(row: 407, column: 407), start = Date()
+        IndoorMapService.now = { start }
+        try writeManifest(#"{"version":1,"rev":"a","cells":{"407_407":true}}"#)
+        CDNStub.respond = { request in request.url?.host == "tiles.kovamaps.com" ? .init(body: Self.planBody(id: 2)) : .init(status: 500) }
+        _ = await makeService().load(cell)
+        let expired = start.addingTimeInterval(IndoorMapService.downloadLifetime + 1)
+        IndoorMapService.now = { expired }
+        CDNStub.respond = { request in
+            if request.url?.lastPathComponent == "index.json" { return .init(body: #"{"version":1,"rev":"b","cells":{}}"#) }
+            return request.url?.host == "tiles.kovamaps.com" ? .init(status: 404) : .init(body: Self.planBody(id: 1))
+        }
+        let service = makeService()
+        await service.manifestSettled()
+        _ = await service.load(cell)
+        let ids = await service.cachedFeatures(in: [cell]).map(\.id)
+        XCTAssertEqual(ids, [1])
+    }
+
     /// A new install's first cells land moments before the first list does: they aren't fetched twice.
     func testAFirstLaunchsCopiesArentFetchedTwice() async throws {
         IndoorMapService.usesManifest = true

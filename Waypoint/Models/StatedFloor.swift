@@ -92,3 +92,35 @@ enum StatedFloor {
         floors.contains { $0.contains(0) }
     }
 }
+
+/// What is known of how a venue's mapped floors relate to the floors addresses state, for telling whether a listing and a
+/// mapped store can be the same one (#251).
+struct FloorNumbering: Sendable {
+    var venueLevels: [Double] = []
+    /// Level = stated floor + offset, settled by the venue's own places (`StatedFloor.calibratedOffset`), a check of the
+    /// venue, or where it is (`VenueFloorSigns.groundIsOne`). Nil where only the rule of thumb is left.
+    var offset: Double?
+    /// The floors' own signs (`IndoorFloorNames`).
+    var names: [Double: String] = [:]
+
+    static let unknown = FloorNumbering()
+
+    /// The mapped floor an address's floor is. Nil where that isn't known: no sign says it, and there is no offset or the
+    /// venue's signs contradict it (Hong Kong's malls with floors -2 to 2 signed 1 to 5).
+    func level(forStatedFloor floor: Int) -> Double? {
+        let signs = names.compactMap { level, name in Int(name).map { (level: level, sign: $0) } }
+        let signed = signs.filter { $0.sign == floor && venueLevels.contains($0.level) }
+        if signed.count == 1 { return signed[0].level }
+        guard let offset, signs.allSatisfy({ Double($0.sign) + offset == $0.level }) else { return nil }
+        return Double(floor) + offset
+    }
+
+    /// Whether a mapped store on `floors` can be the listing whose address states `stated`. On that very floor where the
+    /// numbering is known. Otherwise an address's Level 1 is 1 on the map, or 0 where the map counts from there, never 2;
+    /// `basement`: or any floor below ground, as "Lower Level" is read as 1 too. True when either has no floor.
+    func allows(_ floors: [Double], stated: Int?, basement: Bool = false) -> Bool {
+        guard let stated, !floors.isEmpty else { return true }
+        if let level = level(forStatedFloor: stated) { return floors.contains(level) }
+        return floors.contains { $0 == Double(stated) || (stated > 0 && $0 == Double(stated - 1)) || (basement && stated == 1 && $0 < 0) }
+    }
+}
