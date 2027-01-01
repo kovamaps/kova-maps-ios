@@ -14,6 +14,17 @@ extension View {
     /// A soft halo of the glass's own shade behind the panels' text, so the map can stay clear
     /// around it.
     func navigationPanelText() -> some View { modifier(NavigationPanelText()) }
+
+    /// The shade of the panels' small labels: "Then", "arrival", "min", "mi".
+    func navigationPanelLabel() -> some View { modifier(NavigationPanelLabel()) }
+}
+
+private struct NavigationPanelLabel: ViewModifier {
+    @Environment(\.colorScheme) private var colorScheme
+
+    func body(content: Content) -> some View {
+        content.foregroundStyle(.primary.opacity(NavigationPanel.labelOpacity(isDark: colorScheme == .dark)))
+    }
 }
 
 private struct NavigationPanelText: ViewModifier {
@@ -33,8 +44,10 @@ extension EnvironmentValues {
 enum NavigationPanel {
     static let shape = RoundedRectangle(cornerRadius: 46)
 
-    /// The small labels ("Then", "arrival"): a step back from the numbers, and still 4.5:1.
-    static let labelOpacity = 0.85
+    /// The small labels ("Then", "arrival"): a step back from the numbers in light. Full white in
+    /// dark, where a pale street took 85% down to 4:1; their size is the step back there.
+    /// Stronger letters, not a darker panel, so the glass stays as clear.
+    static func labelOpacity(isDark: Bool) -> Double { isDark ? 1 : 0.85 }
 
     static let haloOpacity = 0.6
 

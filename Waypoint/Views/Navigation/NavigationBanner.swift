@@ -100,7 +100,7 @@ struct NavigationBanner: View {
                 HStack(spacing: 10) {
                     Text("Then")
                         .scaledFont(size: 15, weight: .semibold, relativeTo: .subheadline)
-                        .foregroundStyle(.primary.opacity(NavigationPanel.labelOpacity))
+                        .navigationPanelLabel()
                     Image(systemName: nextManeuverIcon)
                         .scaledFont(size: 15, weight: .semibold, relativeTo: .subheadline)
                         .foregroundStyle(.primary)

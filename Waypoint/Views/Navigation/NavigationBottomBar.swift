@@ -242,7 +242,7 @@ struct NavigationBottomBar: View {
                 .minimumScaleFactor(0.7)
             Text(label)
                 .font(.title3.weight(.medium))
-                .foregroundStyle(.primary.opacity(NavigationPanel.labelOpacity))
+                .navigationPanelLabel()
         }
     }
 
