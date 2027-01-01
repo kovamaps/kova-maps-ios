@@ -37,7 +37,7 @@ class BatchThirteenTests(unittest.TestCase):
     def test_batch_floors(self):
         self.assertEqual(set(self.areas), set(EXPECTED))
         self.assertEqual(set(self.cells), self.keys)
-        self.assertEqual(len(self.keys), 41)
+        self.assertEqual(len(self.keys), 42)
         self.assertEqual(self.bundle.problems(), [])
         for name, floors in EXPECTED.items():
             self.assertEqual(self.bundle.listed(name), floors, name)

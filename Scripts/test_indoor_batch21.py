@@ -14,7 +14,7 @@ EXPECTED = {
     "Lexington Market": [0, 1],
     "The Boulevard Staten Island": [0, 1],
     "Bell Tower Plaza": [0, 1],
-    "Powers Ferry Center": [1, 2],
+    "Powers Ferry Center": [0, 1, 2],
     "Murrayhill Marketplace": [0, 1, 2],
     "The Bloc": [-1, 0, 1],
     "Fremont Town Center": [0, 1],

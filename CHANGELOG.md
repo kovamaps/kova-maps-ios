@@ -5,6 +5,9 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by every Kova app, plus a build number per upload. Each upload gets a heading here (`## [1.0.0] build 5 - date`) and a tag (`ios-v1.0.0-b5`).
 
 ## [Unreleased]
+- Danbury Fair is drawn on its own building again, so its parking lot and roads are no longer painted as floor. It is still one enclosed mall with its surroundings dimmed (#254).
+- Indoor maps gained 761 missing places at about 250 live venues from OpenStreetMap: gyms, clinics, arcades, bowling alleys, play areas, repair shops and public offices, some of them on floors that had no button before (#211).
+- Anchor stores and wings are part of their mall at 24 malls, such as Macy's and Nordstrom at Park Meadows, JCPenney and Boscov's at Woodbridge Center, and Macy's at Walden Galleria. They used to stand outside its outline (#211).
 - Enclosed malls such as Redi, Yorktown Center and Woodland Hills have their floor and the dimmed surroundings again. Only open-air centers such as Easton stand on the streets between their stores (#248).
 - Sister stores stay two stores: Ann Taylor and LOFT, Gap and GapKids, American Eagle and Aerie, a store and its outlet (#249).
 - A store opens when you tap its outline, and its name stands in it, when Apple pins it just outside or on the store next door, like Journeys at Easton. A store that has moved leaves its old outline to the one there now (#250).

@@ -393,7 +393,7 @@ MALLS = {
     "The Outlet Collection at Riverwalk": (29.94302, -90.06324, 29.94837, -90.06172),
     "Asian Garden Mall": (33.74121, -117.96894, 33.74469, -117.96814),
     "Governor's Square": (30.43383, -84.25758, 30.43907, -84.24979),
-    "Promenade Temecula": (33.52364, -117.15516, 33.52608, -117.15243),
+    "Promenade Temecula": (33.52364, -117.15650, 33.52608, -117.15243),
     "Westfield Meriden": (41.54958, -72.81052, 41.55218, -72.80516),
     "Belden Village Mall": (40.85618, -81.43043, 40.85797, -81.42464),
     "South Hill Mall": (47.15598, -122.30149, 47.16058, -122.29423),
@@ -576,7 +576,7 @@ MALLS = {
     "Tysons Galleria": (38.9231, -77.2257, 38.9252, -77.2238), "Yorkdale Shopping Centre": (43.7238, -79.4558, 43.7274, -79.4486),
     "Rideau Centre": (45.424, -75.6932, 45.4266, -75.6893), "CF Richmond Centre": (49.165, -123.1396, 49.1695, -123.1369),
     "Chinook Centre": (50.9947, -114.0756, 51.0012, -114.0721), "Centre Eaton de Montréal": (45.5021, -73.5726, 45.504, -73.5699),
-    "CF Polo Park": (49.882, -97.1998, 49.8857, -97.1972), "The Amazing Brentwood": (49.2664, -123.0031, 49.2698, -122.9976),
+    "CF Polo Park": (49.882, -97.2008, 49.8857, -97.1972), "The Amazing Brentwood": (49.2664, -123.0031, 49.2698, -122.9976),
     "The Dubai Mall": (25.1942, 55.2745, 25.1998, 55.2826), "Mall of the Emirates": (25.1159, 55.1967, 25.12, 55.2044),
     "Siam Paragon": (13.7456, 100.5339, 13.748, 100.536), "Terminal 21": (13.7372, 100.5599, 13.7387, 100.5609),
     "Funan": (1.2908, 103.8492, 1.292, 103.8508), "Raffles City": (1.293, 103.8524, 1.2948, 103.8543),
@@ -1015,6 +1015,8 @@ VENUE_OUTLINES = {
     ("way", 33990121): ((33.12654, -117.32016), {"shop": "mall", "name": "Carlsbad Premium Outlets"}),
     ("relation", 6265853): ((32.80827, -96.79741), {"shop": "mall", "name": "West Village Dallas"}),
     ("way", 893434293): ((34.02665, -118.38806), {"shop": "mall", "name": "Platform Culver City"}),
+    # The mall's own building. What OpenStreetMap tags as the mall is its property line (`LEFT_OUT`), parking and all (#254).
+    ("relation", 11673986): ((41.38043, -73.48068), {"shop": "mall", "name": "Danbury Fair"}),
     # Listed as halls (HALLS).
     ("way", 32668169): ((35.31113, -83.18275), {"shop": "mall", "name": "Hinds University Center"}),
     ("way", 470346956): ((32.98691, -96.74881), {"shop": "mall", "name": "UT Dallas Student Union"}),
@@ -1065,7 +1067,7 @@ def bundle_clauses(box, b):
     s, w, n, e = box
     return ("".join(f"{kind}({oid});" for (kind, oid), ((lat, lon), _) in VENUE_OUTLINES.items()
                     if s <= lat <= n and w <= lon <= e)
-            + f"way(id:{','.join(str(i) for _, i in sorted(SITE_BUILDINGS))})({b});"
+            + f"way(id:{','.join(str(i) for i in sorted({i for _, i in SITE_BUILDINGS} | WINGS))})({b});"
             + "".join(f"nwr[{floor}][name][{key}]({b});" for floor in ("level", "repeat_on") for key in SERVICE_TAGS))
 
 
@@ -1485,6 +1487,80 @@ SITE_BUILDINGS = {
 }
 
 
+# Anchors and wings mapped as buildings of their own against the one tagged as the mall: outline -> what shares a wall with
+# it. They are joined into that outline, so the mall stays one enclosed floor and its places in them belong to it (#211).
+# Hotels, offices, apartments and stations that only adjoin a mall aren't part of it. Left as they were for their sources:
+# Mall of America, Washington Square, Briarwood, Pheasant Lane and Staten Island Mall (edits citing the mall's map or directory),
+# Galleria Dallas (Nearmap), Deerbrook (Lyft), Hillsdale's west wing (the mall's map) and Westfield Valley Fair (a point's history
+# can't be read).
+MALL_WINGS = {
+    ("way", 86300551): (86300605, 86300591, 86300428),  # Woodbridge Center: Boscov's, JCPenney, Macy's
+    ("way", 347678229): (93627313, 347678216),  # Provo Towne Centre: Target, JCPenney
+    ("way", 30991218): (547363033, 547363032),  # Glenbrook Square: JCPenney, Macy's
+    ("way", 55881881): (274205545, 274205546, 274437309, 100224489, 100224488),  # Promenade Temecula: Macy's twice, JCPenney
+    ("way", 865550856): (904932788,),  # Santa Rosa Plaza: Macy's
+    ("way", 962423788): (962423796, 962423798, 962423804, 962423794),  # Arbor Place: Macy's, Dillard's, Belk, JCPenney
+    ("way", 158364486): (158364489, 158364502, 158364497),  # Southland Center: Best Buy, Macy's, JCPenney
+    ("way", 431115604): (431116119, 51097120, 431115760, 533114351),  # Northridge: Dick's, Macy's twice, JCPenney
+    ("way", 1303160865): (1303160860, 1303160861, 1303160863, 1303160862),  # Park Meadows: Nordstrom, Macy's, JCPenney, Dillard's
+    ("way", 39385925): (448056540, 533177809),  # Tysons Corner Center: Macy's, Nordstrom
+    ("relation", 6592191): (443471390, 442823901),  # Del Amo Fashion Center: Nordstrom and a wing
+    ("way", 859582633): (1552165576,),  # Westfield Galleria at Roseville: JCPenney
+    ("way", 147464693): (147464704,),  # Memorial City Mall: Target
+    ("way", 113922122): (113922123, 113922120),  # Jordan Creek: the cinema, Dillard's
+    ("way", 350698272): (350698303, 350698265, 350698273),  # Springfield Town Center: Macy's, a wing, Target
+    ("way", 142209838): (142209842, 245672586, 245672585, 142209840, 142210869, 142209829),  # Columbia: three wings, Nordstrom, Macy's, JCPenney
+    ("way", 1154799336): (1154679769, 147001452),  # Stonestown Galleria
+    ("way", 158621310): (103872355, 103872358),  # Hillsdale: Macy's, Nordstrom
+    ("relation", 7063133): (737385973,),  # Westfield Plaza Bonita: AMC
+    ("way", 27904378): (1098055930, 1098055929),  # Walden Galleria: Macy's, JCPenney
+    ("way", 1457021307): (366022879, 366023945, 366022379),  # Flatiron Crossing: Dick's, a wing, Dillard's
+    ("way", 168151050): (168150723, 168151048),  # Fairlane Town Center: Macy's, JCPenney
+    ("way", 91089166): (447784651, 447784648),  # Tysons Galleria: Neiman Marcus, Saks Fifth Avenue
+    ("way", 96764486): (96764489,),  # CF Polo Park
+}
+
+
+WINGS = {i for wings in MALL_WINGS.values() for i in wings}
+
+
+def join_wings(elements):
+    """Each MALL_WINGS outline with its wings joined on, as copies. Raises when a wing is missing or doesn't touch:
+    a mall mustn't quietly lose its anchors on a refresh."""
+    found = {(e["type"], e["id"]): e for e in elements}
+    if not (wanted_here := [key for key in MALL_WINGS if key in found]):
+        return elements
+    from shapely.geometry import Polygon
+    from shapely.ops import unary_union
+    from indoor_prune import outline_rings
+    out = dict(found)
+    for key in wanted_here:
+        def polygon(element):
+            k = math.cos(math.radians(at[0]))
+            shapes = [Polygon([((lon - at[1]) * k * 111_320, (lat - at[0]) * 111_320) for lat, lon in ring]).buffer(0)
+                      for ring in outline_rings(element)]
+            return unary_union(shapes)
+        at = outline_rings(found[key])[0][0]
+        missing = [i for i in MALL_WINGS[key] if ("way", i) not in found]
+        if missing:
+            raise ValueError(f"{key}: wings {missing} are gone from OpenStreetMap")
+        whole_mall = unary_union([polygon(found[key])] + [polygon(found[("way", i)]) for i in MALL_WINGS[key]])
+        if whole_mall.geom_type != "Polygon":  # walls drawn a hair apart
+            whole_mall = whole_mall.buffer(0.8, join_style="mitre").buffer(-0.8, join_style="mitre")
+        if whole_mall.geom_type != "Polygon":
+            raise ValueError(f"{key}: a wing doesn't touch the mall")
+        k = math.cos(math.radians(at[0]))
+        ring = [{"lat": round(y / 111_320 + at[0], 7), "lon": round(x / (111_320 * k) + at[1], 7)}
+                for x, y in whole_mall.exterior.simplify(0.05).coords]
+        mall = {**found[key]}
+        if key[0] == "way":
+            mall["geometry"] = ring
+        else:
+            mall["members"] = [{"type": "way", "role": "outer", "geometry": ring}]
+        out[key] = mall
+    return list(out.values())
+
+
 def is_site_building(element):
     return (element["type"], element["id"]) in SITE_BUILDINGS
 
@@ -1814,7 +1890,7 @@ def fetch_postpass(box):
     a gate counts as standing on a way when it is one of the way's points."""
     s, w, n, e = box
     outlines = " OR ".join(f"(osm_type = '{letter}' AND osm_id IN ({','.join(ids)}))" for letter, ids in (
-        (letter, [str(oid) for kind, oid in [*VENUE_OUTLINES, *SITE_BUILDINGS] if kind == word]) for letter, word in (("W", "way"), ("R", "relation"))) if ids)
+        (letter, [str(oid) for kind, oid in [*VENUE_OUTLINES, *SITE_BUILDINGS, *(("way", i) for i in sorted(WINGS))] if kind == word]) for letter, word in (("W", "way"), ("R", "relation"))) if ids)
     parts = [f"SELECT osm_type AS kind, osm_id AS id, tags::text AS tags, ST_AsGeoJSON(geom, 7) AS shape FROM postpass_{table} "
              f"WHERE geom && ST_MakeEnvelope({w},{s},{e},{n},4326) AND ({outlines} OR tags ?| array['indoor','level','repeat_on','aeroway','railway',"
              f"'public_transport','amenity','leisure','room'] OR (osm_type <> 'N' AND tags ?| array['shop','unit']) OR tags->>'building' IN ('train_station','transportation','stadium'))"
@@ -1919,6 +1995,7 @@ CLOSED = [(-12.0275, -77.1100, -12.0205, -77.1065)]
 # Way 626938188 (Cal Poly's Parking Structure 131) stays, though it was first drawn from "Cal Poly Planroom datasets"
 # (changeset 62766159): a garage's outside shape, its corners adjusted in 2021, with nothing of the dining complex's inside.
 LEFT_OUT = {
+    ("way", 30731810),  # Danbury Fair's property line: the mall is drawn on its own building (VENUE_OUTLINES, #254)
     ("way", 1457886487),  # a named person's office, Good Shepherd Hyland Center
     ("way", 1283806609),  # parking beside Good Shepherd Hyland Center: an edit cites Lyft
     # Neighbors of batch 28's venues, no part of them. Beside the Wyndham Grand Pittsburgh: edits citing Lyft's
@@ -1952,6 +2029,8 @@ def write(row, col, elements, label):
     box = cell_box(row, col)
     original = len(elements)
     elements = sanitize_levels(read_signed_levels(elements))
+    # A union fetch holds the whole mall; a cell fetched alone may not, and then says so.
+    elements = join_wings(elements)
     if len(elements) != original:
         print(f"{label} {row},{col}: dropped {original - len(elements)} input features with invalid levels")
     record_gate_ways(elements)

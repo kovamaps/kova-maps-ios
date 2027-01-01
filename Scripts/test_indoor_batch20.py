@@ -27,7 +27,7 @@ EXPECTED = {
     "Marina Center": [0, 1],
     "South Bay Place": [0, 1],
     "Wendover Medical Center": [0, 1, 2, 3],
-    "Corporate Commons Three": [0, 1, 5, 6, 7],
+    "Corporate Commons Three": [0, 1, 2, 3, 4, 5, 6, 7],
 }
 # Venues whose live cells also hold a new plaza: their own floors stay as they were.
 NEIGHBOURS = {"Tawa Gateway": [0, 1], "Del Mar Highlands Town Center": [0, 1, 2]}

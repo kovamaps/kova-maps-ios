@@ -21,7 +21,7 @@ EXPECTED = {
     "Ilani Casino Resort": [0, 1],
     "Grand Sierra Resort": [0, 1],
     "Hard Rock Hotel and Casino Atlantic City": [0, 1],
-    "UB Commons": [0],
+    "UB Commons": [0, 1],
     "George Town Plaza": [0, 1],
     "Dairy Block": [0],
     "Fifth + Broadway": [1, 2],
