@@ -17,6 +17,21 @@ extension View {
 
     /// The shade of the panels' small labels: "Then", "arrival", "min", "mi".
     func navigationPanelLabel() -> some View { modifier(NavigationPanelLabel()) }
+
+    /// A closer, darker halo behind the panels' small text on a night map, on top of
+    /// `navigationPanelText`.
+    func navigationPanelSmallText() -> some View { modifier(NavigationPanelSmallText()) }
+}
+
+private struct NavigationPanelSmallText: ViewModifier {
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.navigationMapIsDark) private var mapIsDark
+
+    func body(content: Content) -> some View {
+        let shade = Color.black.opacity(NavigationPanel.smallTextHaloOpacity(isDark: colorScheme == .dark, mapIsDark: mapIsDark))
+        // Twice: one shadow spreads too thin behind thin letters, even in solid black.
+        content.shadow(color: shade, radius: 3).shadow(color: shade, radius: 3)
+    }
 }
 
 private struct NavigationPanelLabel: ViewModifier {
@@ -50,6 +65,10 @@ enum NavigationPanel {
     static func labelOpacity(isDark: Bool) -> Double { isDark ? 1 : 0.85 }
 
     static let haloOpacity = 0.6
+
+    /// Mapbox draws highways yellow at night, far paler than its streets, and white letters on one
+    /// fell to 3.7:1. Only the small text gets this, so the glass around it stays as clear.
+    static func smallTextHaloOpacity(isDark: Bool, mapIsDark: Bool) -> Double { isDark && mapIsDark ? 0.9 : 0 }
 
     /// How much of a blurred copy of the map lies over the sharp one. Clear glass alone doesn't
     /// blur, and street and place names ran through the instructions. More than this turns the

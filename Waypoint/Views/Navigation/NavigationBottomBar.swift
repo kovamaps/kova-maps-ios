@@ -243,6 +243,7 @@ struct NavigationBottomBar: View {
             Text(label)
                 .font(.title3.weight(.medium))
                 .navigationPanelLabel()
+                .navigationPanelSmallText()
         }
     }
 

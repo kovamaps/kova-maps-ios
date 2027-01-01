@@ -23,23 +23,28 @@ final class NavigationPanelGlassTests: XCTestCase {
         XCTAssertLessThanOrEqual(NavigationPanel.wash(isDark: false, mapIsDark: true), 0.3)
     }
 
-    /// The small labels drawn on the real panel, over the palest and darkest parts of Mapbox's day
+    /// The small text drawn on the real panel, over the palest and darkest parts of Mapbox's day
     /// and night maps, measured in the picture (#256).
     func testSmallLabelsReadOnBrightAndDarkParts() throws {
-        let night = [UIColor(red: 0.50, green: 0.52, blue: 0.60, alpha: 1), UIColor(red: 0.05, green: 0.06, blue: 0.14, alpha: 1)]
-        let day = [UIColor(red: 0.96, green: 0.94, blue: 0.93, alpha: 1), UIColor(red: 0.74, green: 0.77, blue: 0.85, alpha: 1)]
+        // Highways are yellow on a dark map, and palest at dusk.
+        let night = ["highway": UIColor(red: 0.83, green: 0.66, blue: 0.25, alpha: 1), "street": UIColor(red: 0.50, green: 0.52, blue: 0.60, alpha: 1),
+                     "building": UIColor(red: 0.05, green: 0.06, blue: 0.14, alpha: 1)]
+        let day = ["block": UIColor(red: 0.96, green: 0.94, blue: 0.93, alpha: 1), "street": UIColor(red: 0.74, green: 0.77, blue: 0.85, alpha: 1)]
         for style in [UIUserInterfaceStyle.dark, .light] {
-            for (mapIsDark, streets) in [(true, night), (false, day)] {
-                for (index, street) in streets.enumerated() {
-                    let contrast = try labelContrast(style: style, mapIsDark: mapIsDark, street: street)
-                    XCTAssertGreaterThanOrEqual(contrast, 4.5, "\(style == .dark ? "dark" : "light") phone, \(mapIsDark ? "night" : "day") map, street \(index)")
+            for (mapIsDark, parts) in [(true, night), (false, day)] {
+                for (part, colour) in parts {
+                    // The trip card's labels, and the banner's smaller "Then" line.
+                    for (word, font) in [("mi", Font.title3.weight(.medium)), ("Then", .system(size: 15, weight: .semibold))] {
+                        let contrast = try labelContrast(word, font: font, style: style, mapIsDark: mapIsDark, street: colour)
+                        XCTAssertGreaterThanOrEqual(contrast, 4.5, "\(word), \(style == .dark ? "dark" : "light") phone, \(mapIsDark ? "night" : "day") map, \(part)")
+                    }
                 }
             }
         }
     }
 
     /// The label's strokes against the panel right beside them, after all the layers.
-    private func labelContrast(style: UIUserInterfaceStyle, mapIsDark: Bool, street: UIColor) throws -> Double {
+    private func labelContrast(_ word: String, font: Font, style: UIUserInterfaceStyle, mapIsDark: Bool, street: UIColor) throws -> Double {
         let size = CGSize(width: 240, height: 120)
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let window = UIWindow(windowScene: scene)
@@ -47,7 +52,7 @@ final class NavigationPanelGlassTests: XCTestCase {
         window.overrideUserInterfaceStyle = style
         window.rootViewController = UIHostingController(rootView: ZStack {
             Color(uiColor: street)
-            Text("min").font(.title3.weight(.medium)).navigationPanelLabel()
+            Text(word).font(font).navigationPanelLabel().navigationPanelSmallText()
                 .frame(width: 200, height: 92)
                 .navigationPanelText()
                 .navigationPanelGlass()

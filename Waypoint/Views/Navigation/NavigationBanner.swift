@@ -110,6 +110,7 @@ struct NavigationBanner: View {
                         .lineLimit(1)
                     Spacer(minLength: 0)
                 }
+                .navigationPanelSmallText()
                 .padding(.horizontal, 20)
                 .padding(.vertical, 11)
                 .frame(maxWidth: .infinity)
