@@ -517,11 +517,16 @@ actor IndoorMapService {
     /// has dropped the cell, and Pages' nightly copy may be older than the plan on hand (#251). Only for a built plan of
     /// something: Pages' is better than raw OpenStreetMap, an empty copy, or a stand-in or older answer of its own. An
     /// expired list still counts: the next one settles it.
+    ///
+    /// Not for ever: once the plan is as old as any download may get (`planIsOld`) and R2 is still missing the cell, Pages'
+    /// copy is taken if it was published after the plan was fetched, or doesn't say when (#255). R2 is still asked, once per
+    /// list, and its copy replaces that one.
     private func keepsOverPages(_ stored: Stored, for cell: Cell) -> Date? {
         guard stored.fromPages, !stored.provisional, Self.usesManifest,
               manifest.map({ Self.entry(in: $0, for: cell) }) == .listed,
               cache[cell]?.isEmpty == false, !provisionalCells.contains(cell), !pagesSourced.contains(cell), !pagesFinal.contains(cell),
               drawnData(cell).map(Self.isBuilt) == true else { return nil }
+        if planIsOld(cell), stored.published.flatMap({ published in fetchedAt[cell].map { published > $0 } }) ?? true { return nil }
         return misses[cell] ?? Self.now().addingTimeInterval(Self.missLifetime)
     }
 
@@ -1370,8 +1375,18 @@ actor IndoorMapService {
               response.remark == nil else { return .failed }
         let features = response.features
         Logger.navigation.info("Indoor map cell \(cell.row, privacy: .private),\(cell.column, privacy: .private): \(features.count, privacy: .private) published features")
-        return .hit(Stored(features: features, answersLandside: response.landside == true, data: data))
+        var stored = Stored(features: features, answersLandside: response.landside == true, data: data)
+        stored.published = http.value(forHTTPHeaderField: "Last-Modified").flatMap(Self.httpDate.date(from:))
+        return .hit(stored)
     }
+
+    private static let httpDate: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(identifier: "GMT")
+        formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
+        return formatter
+    }()
 
     private func fetchFromOverpass(_ cell: Cell, includesLandside: Bool) async -> (features: [IndoorFeature], data: Data)? {
         // Wide enough that a terminal straddling a cell edge still comes back whole in one request.
@@ -1451,6 +1466,8 @@ actor IndoorMapService {
         var provisional = false
         /// Pages' copy (final when not `provisional`: R2 didn't carry the cell when it was fetched).
         var fromPages = false
+        /// When the server says a downloaded copy was put there (`Last-Modified`). Not saved.
+        var published: Date? = nil
         /// When a downloaded copy goes stale; nil for the bundle's and the index's, which don't.
         var expires: Date? = nil
         /// Read from the cell's snapshot (whose file isn't plain JSON).

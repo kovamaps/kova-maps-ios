@@ -1440,7 +1440,8 @@ within 25 m (H&M, mapped on 3 and 4 in OSM, can show on 2).
 
 **Follow-up in the app (not changed here).** At run time `StatedFloor.floor` still reads an
 Apple place's "Upper Level" as 2 and "Lower Level" as 1 in any venue, which the bundle's reading
-no longer does. In a mall with three floors that is a guess.
+no longer does. In a mall with three floors that is a guess. (Since #253 "Lower Level" goes by the floors' signs and by what
+is below the ground; "Upper Level" is still 2.)
 
 **Before copying these scripts into `waypoint-site`** (its `indoor/refresh-job` branch, not
 changed here): its `build_indoor_plans.py` unpacks 3 values from `enrich_cells`, which returned 4

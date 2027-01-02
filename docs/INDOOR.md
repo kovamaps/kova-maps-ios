@@ -201,6 +201,8 @@ Where a cell comes from, in order:
      the cell (published since), it is fetched again, once per list (R2's edge may 404 for a
      while), and R2's copy replaces it, rather than the Pages copy being kept for its 14 days. A
      404 there too means no CDN has the cell (not asked again for 6 h), and Overpass is asked.
+   - A built plan from R2 isn't swapped for Pages' when R2 answers 404 for a cell its list still names, until the plan is 14
+     days old. After that Pages' copy is taken if its `Last-Modified` is later than the plan's download (#255).
    - For a cell R2 carries, Pages is a hedge, asked 1.5 s after R2, or at once if R2 fails or has
      been slow in the last minute. Its copy is drawn straight away but is a stand-in: if R2 answers
      within the deadline, R2's copy replaces it in memory and on disk; if R2 says 404, the copy is
@@ -612,6 +614,10 @@ web have no Apple search; use the OSM places alone or a Google Places nearby sea
   Grand Central's "Dining Concourse"), then the number. OpenStreetMap's floor 0 reads 1 in the US,
   Canada, Japan, Korea, Singapore, Finland and Estonia, and 0 elsewhere (`VenueFloorSigns.groundIsOne`), unless the
   venue's own addresses say otherwise (`StatedFloor.calibratedOffset`).
+- A listing whose address states a floor is only matched to a mapped store on that floor once the numbering is known
+  (`FloorNumbering`): from a sign (`1F`, `L3` and `Piso 1` are numbers), from the venue's own addresses, or from a check of
+  the venue. How the country counts isn't enough alone. "Lower Level" is the floor signed LL, else the one below the ground,
+  else the ground floor (#253).
 - One look for every venue, the airports' (Apple Maps' colours, #137): units and corridors in two
   greys, only restrooms and checkpoints tinted, and the badges saying what a place is.
 - Bundled store points: malls and stations also carry Overture shops and eateries as points on a
