@@ -168,6 +168,8 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     /// The map's light, chosen separately from the phone's appearance.
     var look: MapLook = .auto
     let bottomCoverage: CGFloat
+    /// See `NavigationCameraLayout.bottomLimit`.
+    var navigationBottomLimit = NavigationCameraLayout.bottomLimit
     /// How long a camera move takes. Follow updates arrive about once a second, so the move is
     /// as long as the gap between them: chained linear segments read as one continuous glide.
     var cameraEaseDuration: Double = 0.4
@@ -1204,7 +1206,8 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
         var options = MapboxCameraBridge.options(camera, height: height)
         if followsPuck, let puck {
             options.center = puck.coordinate
-            options.padding = NavigationCameraLayout.padding(height: height, topCoverage: topCoverage, bottomCoverage: bottomCoverage)
+            options.padding = NavigationCameraLayout.padding(height: height, topCoverage: topCoverage, bottomCoverage: bottomCoverage,
+                                                              bottomLimit: navigationBottomLimit)
         }
         return options
     }

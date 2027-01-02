@@ -208,6 +208,8 @@ struct MapScreen: View {
     @State private var liveCameras = LiveCamerasModel()
     @AppStorage(Preferences.liveCamerasKey) private var showsLiveCameras = false
     @AppStorage(Preferences.liveCamerasFoldedKey) private var liveCamerasFolded = true
+    /// Picked on the trip card, for that trip only (`LiveCamerasModel.isOn`).
+    @State private var tripShowsLiveCameras: Bool?
     /// The dock as last measured, with its gap; the map's controls stand above it.
     @State private var liveCameraDockHeight: CGFloat = 0
     @State private var trafficSignals = TrafficSignalService()
@@ -1311,6 +1313,7 @@ struct MapScreen: View {
                 isShowingVenueDirectory = false
             }
             if !active && oldValue == true {
+                tripShowsLiveCameras = nil
                 fasterRoute = nil
                 isStepListExpanded = false
                 isTripListExpanded = false
@@ -1850,6 +1853,7 @@ struct MapScreen: View {
             mode: surfaceMode,
             look: mapLook,
             bottomCoverage: navigationViewModel.isActive ? bottomControlClearance + bottomSafeArea : screenHeight * sheetCoveredFraction,
+            navigationBottomLimit: showsLiveCameraDock && liveCameras.open != nil ? NavigationCameraLayout.pictureBottomLimit : NavigationCameraLayout.bottomLimit,
             cameraEaseDuration: navigationViewModel.isActive ? 0.9 : (trackingMode == .off ? 0.4 : 0.6),
             // A closure, read by the map in a view of its own: see `MapboxMapSurface.puckSource`.
             puckSource: { puckState },
@@ -3988,7 +3992,7 @@ struct MapScreen: View {
                         liveCameraDock.frame(maxWidth: 420).padding(.horizontal, Self.homeColumnWidth + 8)
                     }
                 }
-                .padding(.bottom, showsLiveCameraDock && isWideLayout ? 40 : Self.creditsClearance)
+                .padding(.bottom, showsLiveCameraDock && isWideLayout ? 8 : Self.creditsClearance)
             }
             .padding(.horizontal, isWideLayout ? Self.wideCornerInset : 12)
             .padding(.bottom, 12)
@@ -4417,8 +4421,17 @@ struct MapScreen: View {
         }
     }
 
+    private var liveCamerasAreOn: Bool {
+        LiveCamerasModel.isOn(layer: showsLiveCameras, trip: tripShowsLiveCameras, isNavigating: navigationViewModel.isActive)
+    }
+
+    private func turnLiveCameras(on: Bool) {
+        Haptics.tap()
+        if navigationViewModel.isActive { tripShowsLiveCameras = on } else { showsLiveCameras = on }
+    }
+
     private var liveCameraScope: LiveCamerasModel.Scope {
-        guard showsLiveCameras, liveCameras.isAllowed else { return .off }
+        guard liveCamerasAreOn, liveCameras.isAllowed else { return .off }
         if navigationViewModel.isActive {
             guard tripMode == .automobile, let route = navigationViewModel.route else { return .off }
             return .drive(id: route.id, revision: navigationViewModel.geometryRevision)
@@ -4438,8 +4451,12 @@ struct MapScreen: View {
     /// The strip unfolded, or a picture open: while the map is in front, and on a drive.
     private var showsLiveCameraDock: Bool {
         guard liveCameras.scope != .off, !liveCamerasFolded || liveCameras.open != nil else { return false }
-        return liveCameras.scope.isDrive ? !isTripListExpanded : !isSearchSheetPresented && !isShowingSearchScreen
+        return liveCameras.scope.isDrive ? !isTripListExpanded && driveHasRoomForPictures : !isSearchSheetPresented && !isShowingSearchScreen
     }
+
+    /// Not on a phone on its side: the turn banner and the trip card fill its height, and the
+    /// pictures would cover the next turn. The cameras are still marked on the map.
+    private var driveHasRoomForPictures: Bool { screenHeight >= 500 }
 
     private var liveCameraDock: some View {
         LiveCameraDock(model: liveCameras,
@@ -4447,10 +4464,7 @@ struct MapScreen: View {
                        pictureHeight: navigationViewModel.isActive ? min(150, max(80, screenHeight * 0.2))
                            : isWideLayout ? min(180, max(90, screenHeight * 0.26)) : min(200, screenHeight * 0.25),
                        onFold: { foldLiveCameras(true) },
-                       onTurnOff: {
-                           Haptics.tap()
-                           showsLiveCameras = false
-                       },
+                       onTurnOff: { turnLiveCameras(on: false) },
                        onOpen: openLiveCamera)
             .padding(.bottom, 8)
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
@@ -4467,7 +4481,7 @@ struct MapScreen: View {
     private func selectLiveCamera(_ id: String) {
         // The dock stands where a place's card does.
         if !navigationViewModel.isActive, searchViewModel.selectedResult != nil { searchViewModel.clearSelection() }
-        guard let camera = liveCameras.camera(id: id) else { return }
+        guard !navigationViewModel.isActive || driveHasRoomForPictures, let camera = liveCameras.camera(id: id) else { return }
         openLiveCamera(camera)
     }
 
@@ -4763,7 +4777,7 @@ struct MapScreen: View {
                             : "Switches between north-up and heading-up route tracking")
 
                         // The strip folded away, beside it: nothing at all with no camera ahead.
-                        if liveCameras.scope.isDrive, !showsLiveCameraDock, liveCameras.count > 0 {
+                        if liveCameras.scope.isDrive, !showsLiveCameraDock, driveHasRoomForPictures, liveCameras.count > 0 {
                             LiveCameraTripButton(count: liveCameras.count) {
                                 Haptics.tap()
                                 foldLiveCameras(false)
@@ -4990,7 +5004,8 @@ struct MapScreen: View {
                         // The road being driven, under the car. Gone while the map is being
                         // looked around by hand: it names where the car is, not what is on screen.
                         if tripMode == .automobile, !isCameraUserControlled, fasterRoute == nil,
-                           !isTripListExpanded, let road = currentRoad.name {
+                           // An open camera's picture leaves room for the car and little more.
+                           !isTripListExpanded, !showsLiveCameraDock || liveCameras.open == nil, let road = currentRoad.name {
                             RoadNamePill(name: road)
                                 // Center above the trip bar. Equal insets keep long names
                                 // clear of the recenter button and Mapbox credits on phones.
@@ -5031,6 +5046,12 @@ struct MapScreen: View {
                             onAddStop: { isSearchingAlongRoute = true },
                             onReportIncident: { isReportingIncident = true },
                             onToggleMute: { voiceGuidance.isMuted.toggle() },
+                            showsLiveCameras: tripMode == .automobile && liveCameras.isAllowed && driveHasRoomForPictures ? liveCamerasAreOn : nil,
+                            onToggleLiveCameras: {
+                                turnLiveCameras(on: !liveCamerasAreOn)
+                                // Down again, to see what it did.
+                                withAnimation(reduceMotion ? nil : .smooth(duration: 0.35)) { isTripListExpanded = false }
+                            },
                             onHeightChange: { navBarHeight = $0 },
                             pull: tripListPull,
                             isExpanded: $isTripListExpanded

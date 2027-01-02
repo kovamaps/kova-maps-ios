@@ -43,7 +43,8 @@ To add one: a case in `LiveCameraFeed` with its credit, key pattern and address,
 - **From 12:** the strip, with the 12 cameras nearest the middle of the map, one card for each pole ("3 views"), and a pin for each. Folded to a button, as it starts, there are no pins.
 - **From 13:** a small dot for every camera.
 - **A picture** opens in the strip's place. The map above stays free, and moves only when the camera would be hidden.
-- **On a drive** the strip has the cameras within 80 m of the route in the order you meet them, and no others are marked. One you have passed leaves it. Nothing shows over a route preview or a transit, walking or cycling trip.
+- **Off by default**, so the Explore map stays clear. Map Modes turns it on. On a drive, the trip card has Show Live Cameras (and Hide) for that trip only; it never leaves cameras on the map afterwards.
+- **On a drive** the strip has the cameras within 80 m of the route in the order you meet them, and no others are marked. One you have passed leaves it. With the phone on its side there is no room for pictures under the turn banner, so a drive has only the pins. Nothing shows over a route preview or a transit, walking or cycling trip.
 
 ## Loads
 

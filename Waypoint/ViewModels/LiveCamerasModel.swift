@@ -98,6 +98,12 @@ final class LiveCamerasModel {
 
     // MARK: What to show
 
+    /// The switch in Layers, or on a trip what was picked on the trip card, if anything was. That
+    /// pick ends with the trip: cameras shown for a drive don't stay on the map afterwards.
+    nonisolated static func isOn(layer: Bool, trip: Bool?, isNavigating: Bool) -> Bool {
+        isNavigating ? trip ?? layer : layer
+    }
+
     /// `line` is read only when the scope is a new route.
     func show(_ scope: Scope, line: @autoclosure () -> [CLLocationCoordinate2D] = []) {
         guard scope != self.scope else { return }

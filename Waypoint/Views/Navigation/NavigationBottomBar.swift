@@ -26,6 +26,9 @@ struct NavigationBottomBar: View {
     var onAddStop: () -> Void = {}
     var onReportIncident: () -> Void = {}
     var onToggleMute: () -> Void = {}
+    /// Whether the cameras along the route are shown on this trip; nil where they aren't offered.
+    var showsLiveCameras: Bool?
+    var onToggleLiveCameras: () -> Void = {}
     /// Reports the lowered card's height so the floating map buttons can sit right above it. Never
     /// a height on the way up or down: the road camera is framed by it, and moved with every one.
     var onHeightChange: (CGFloat) -> Void = { _ in }
@@ -43,9 +46,11 @@ struct NavigationBottomBar: View {
     /// The list swaps to the three voice choices when Voice Controls is tapped.
     @State private var isChoosingVoice = false
 
-    /// The full-size list is about 420pt tall, 80 more with Live Share ETA; under that the rows
-    /// tighten up.
-    private var usesCompactRows: Bool { maxExpandedHeight < (FeatureFlags.liveETA && isDriving ? 505 : 425) }
+    /// The full-size list is about 420pt tall, 80 more with Live Share ETA and with Live Cameras;
+    /// under that the rows tighten up.
+    private var usesCompactRows: Bool {
+        maxExpandedHeight < (FeatureFlags.liveETA && isDriving ? 505 : 425) + (showsLiveCameras == nil ? 0 : 80)
+    }
 
     /// What the voice says, as Apple's three choices.
     enum Voice: CaseIterable {
@@ -276,6 +281,12 @@ struct NavigationBottomBar: View {
                         // Speed traps are one of the incidents on its card.
                         actionRow(compact: compact, icon: "exclamationmark.bubble.fill", tint: .red, title: "Report an Incident", action: onReportIncident)
                         rowDivider(compact: compact)
+                        if let showsLiveCameras {
+                            actionRow(compact: compact, icon: showsLiveCameras ? "video.slash.fill" : "video.fill", tint: .blue,
+                                      title: showsLiveCameras ? "Hide Live Cameras" : "Show Live Cameras", action: onToggleLiveCameras)
+                                .accessibilityIdentifier("tripLiveCamerasButton")
+                            rowDivider(compact: compact)
+                        }
                     }
                     actionRow(compact: compact, icon: voice.symbol, tint: .secondary, title: "Voice Controls") {
                         withAnimation(reduceMotion ? nil : .smooth(duration: 0.25)) { isChoosingVoice = true }

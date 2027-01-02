@@ -130,6 +130,15 @@ final class LiveCamerasModelTests: XCTestCase {
         return .init(box: CameraBox(around: centre, metres: reach), centre: centre, zoom: zoom)
     }
 
+    func testATripsPickIsForThatTripOnly() {
+        XCTAssertFalse(LiveCamerasModel.isOn(layer: false, trip: nil, isNavigating: false), "a clean map to begin with")
+        XCTAssertFalse(LiveCamerasModel.isOn(layer: false, trip: nil, isNavigating: true))
+        XCTAssertTrue(LiveCamerasModel.isOn(layer: false, trip: true, isNavigating: true))
+        XCTAssertFalse(LiveCamerasModel.isOn(layer: false, trip: true, isNavigating: false), "not on the map afterwards")
+        XCTAssertFalse(LiveCamerasModel.isOn(layer: true, trip: false, isNavigating: true))
+        XCTAssertTrue(LiveCamerasModel.isOn(layer: true, trip: nil, isNavigating: true))
+    }
+
     func testOffItReadsNothing() {
         let model = model([camera(1, 30)])
         model.mapMoved(to: window(zoom: 14))
