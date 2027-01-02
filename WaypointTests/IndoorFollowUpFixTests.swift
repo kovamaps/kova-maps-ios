@@ -133,6 +133,25 @@ final class IndoorFollowUpFixTests: XCTestCase {
         XCTAssertTrue(IndoorViewModel.contains(store.coordinates, label.coordinates))
     }
 
+    /// The department store's pin is 28 m out of its outline and its café's is inside: the outline is still the store's (#255).
+    func testACounterDoesntTakeItsStoresOutline() {
+        func anchor(_ name: String, _ kind: IndoorFeature.Kind, _ subtype: String?) -> IndoorFeature {
+            IndoorFeature(id: 1, kind: kind, name: name, levels: [0], coordinates: unit(1, west: -73).coordinates, isArea: true, subtype: subtype)
+        }
+        func inside(_ name: String, _ category: IndoorPOI.Category) -> IndoorPOI {
+            IndoorPOI(id: "apple:in", name: name, category: category, level: 0, coordinate: .init(latitude: 40.0001, longitude: -72.9999))
+        }
+        func outline(of store: IndoorFeature, with other: IndoorPOI) -> String? {
+            opened(1, [store], [listing("own", store.name ?? "", 40.00045, -72.9999, mapped: 1), other])
+        }
+        XCTAssertEqual(outline(of: anchor("Anchor", .shop, "department_store"), with: inside("Corner Cafe", .food)), "apple:own")
+        XCTAssertEqual(outline(of: anchor("Macy's", .room, nil), with: inside("Starbucks", .food)), "apple:own", "mapped as a bare room")
+        XCTAssertEqual(outline(of: anchor("Macy's", .shop, "department_store"), with: inside("Lancôme", .shop)), "apple:own")
+        XCTAssertEqual(outline(of: anchor("Target", .shop, "department_store"), with: inside("CVS Pharmacy", .shop)), "apple:own")
+        XCTAssertEqual(outline(of: anchor("Macy's", .shop, "department_store"), with: inside("Primark", .shop)), "apple:in", "a store that replaced it")
+        XCTAssertEqual(outline(of: anchor("Express", .shop, "clothes"), with: inside("Corner Cafe", .food)), "apple:in", "no room for a counter")
+    }
+
     /// Easton's Express moved across the street, and Louis Vuitton is in the unit still mapped as Express.
     func testAStoreThatMovedLeavesItsOldUnitToTheNewOne() {
         let old = unit(1, west: -73, name: "Express")
@@ -204,25 +223,28 @@ final class IndoorFollowUpFixTests: XCTestCase {
     }
 
     /// A mall in Ohio with three floors mapped 0, 1 and 2. `settled`: two stores whose addresses say how those are numbered.
-    private func listed(_ places: [(id: String, name: String, stated: Int)], mapped: [(name: String, level: Int)],
-                        settled: Bool) async throws -> [String: IndoorPOI] {
+    /// `evidence`: what is listed beside them instead. `base`: the mall's southwest corner.
+    private func listed(_ places: [(id: String, name: String, stated: Int)], mapped: [(name: String, level: Int)], settled: Bool,
+                        evidence: [(id: String, name: String, stated: Int, north: Double)]? = nil, offset: Double? = nil,
+                        base: (latitude: Double, longitude: Double) = (40, -83), spacing: Double = 0) async throws -> [String: IndoorPOI] {
         func node(_ id: Int, _ name: String, _ level: Int, _ latitude: Double) -> String {
-            #"{"type":"node","id":\#(id),"lat":\#(latitude),"lon":-82.9990,"tags":{"amenity":"cafe","name":"\#(name)","level":"\#(level)"}}"#
+            #"{"type":"node","id":\#(id),"lat":\#(base.latitude + latitude - 40),"lon":\#(base.longitude + 0.001),"tags":{"amenity":"cafe","name":"\#(name)","level":"\#(level)"}}"#
         }
         let ring = [(40.0, -83.0), (40.0, -82.998), (40.002, -82.998), (40.002, -83.0), (40.0, -83.0)]
-            .map { #"{"lat":\#($0.0),"lon":\#($0.1)}"# }.joined(separator: ",")
+            .map { #"{"lat":\#(base.latitude + $0.0 - 40),"lon":\#(base.longitude + $0.1 + 83)}"# }.joined(separator: ",")
         let nodes = [node(11, "Alpha", 0, 40.0002), node(12, "Bravo", 1, 40.0018), node(13, "Charlie", 2, 40.0004)]
-            + mapped.enumerated().map { node(20 + $0.offset, $0.element.name, $0.element.level, 40.0010) }
+            + mapped.enumerated().map { node(20 + $0.offset, $0.element.name, $0.element.level, 40.0010 + Double($0.offset) * spacing) }
         let cell = #"{"version":0.6,"generator":"Scripts/fetch_indoor_venues.py","landside":true,"elements":[{"type":"way","id":1,"tags":{"shop":"mall","building":"retail","name":"Test Mall"},"geometry":[\#(ring)]},\#(nodes.joined(separator: ","))]}"#
-        let middle = CLLocationCoordinate2D(latitude: 40.001, longitude: -82.999)
+        let middle = CLLocationCoordinate2D(latitude: base.latitude + 0.001, longitude: base.longitude + 0.001)
         let model = try await model(cell, at: middle) { $0.contains { $0.name == "Alpha" } }
         func apple(_ id: String, _ name: String, _ stated: Int, _ latitude: Double) -> IndoorPOI {
             IndoorPOI(id: "apple:\(id)", name: name, category: .food, level: nil,
-                      coordinate: CLLocationCoordinate2D(latitude: latitude, longitude: -82.9990), statedFloor: stated)
+                      coordinate: CLLocationCoordinate2D(latitude: base.latitude + latitude - 40, longitude: base.longitude + 0.001), statedFloor: stated)
         }
-        let evidence = settled ? [apple("alpha", "Alpha", 1, 40.0002), apple("bravo", "Bravo", 2, 40.0018)] : []
+        let evidence = evidence?.map { apple($0.id, $0.name, $0.stated, 40 + $0.north) }
+            ?? (settled ? [apple("alpha", "Alpha", 1, 40.0002), apple("bravo", "Bravo", 2, 40.0018)] : [])
         model.show(applePlaces: evidence + places.map { apple($0.id, $0.name, $0.stated, 40.00105) })
-        XCTAssertEqual(model.statedFloorOffset, settled ? -1 : nil)
+        XCTAssertEqual(model.statedFloorOffset, settled ? offset ?? -1 : nil)
         let pois = Dictionary(model.pois.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         model.cameraChanged(center: middle, distance: 5_000)
         return pois
@@ -265,5 +287,72 @@ final class IndoorFollowUpFixTests: XCTestCase {
             let far = try await listed([("blue", name, 3)], mapped: [("Blue Lantern", 0)], settled: false)
             XCTAssertNil(far["apple:blue"]?.mappedID, name)
         }
+    }
+
+    // MARK: #253
+
+    /// Siam Paragon's floor 2 is signed 1F, and its 1 is the mezzanine. Apple's Zara on the "1st Floor" is the one mapped on 2.
+    func testAFloorsSignWithALetterIsItsNumber() async throws {
+        let cell = try String(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("IndoorCells/indoor_2291_16755.json"), encoding: .utf8)
+        let middle = CLLocationCoordinate2D(latitude: 13.74656, longitude: 100.53471)
+        let model = try await model(cell, at: middle) { $0.contains { $0.name == "Zara" } }
+        let mapped = try XCTUnwrap(model.pois.first { $0.name == "Zara" })
+        XCTAssertEqual(mapped.floors, [2])
+        let stated = StatedFloor.floor(in: "991 Rama I Rd, 1st Floor, Bangkok", groundIsOne: VenueFloorSigns.groundIsOne(at: middle))
+        XCTAssertEqual(stated, 1)
+        model.show(applePlaces: [IndoorPOI(id: "apple:zara", name: "Zara", category: .shop, level: nil, coordinate: mapped.coordinate, statedFloor: stated)])
+        let zaras = model.pois.filter { $0.name == "Zara" }
+        XCTAssertEqual(zaras.map(\.id), ["apple:zara"], "one entry")
+        XCTAssertEqual(zaras.first?.floors, [2])
+        model.cameraChanged(center: middle, distance: 5_000)
+    }
+
+    /// A mall in Germany, where 0 is usually the ground floor, with nothing that says this one counts so.
+    func testTheCountrysDefaultAloneDoesntSplitAStore() async throws {
+        for name in ["Blue Lantern", "Blue Lantern Coffee"] {
+            let found = try await listed([("blue", name, 2)], mapped: [("Blue Lantern", 1)], settled: false, base: (51, 10))
+            XCTAssertEqual(found["apple:blue"]?.mappedID, "osm:20", name)
+            XCTAssertNil(found["osm:20"], name)
+        }
+        // Of two branches it is the one the country's way of counting gives, though the other is nearer.
+        let found = try await listed([("blue", "Blue Lantern", 2)], mapped: [("Blue Lantern", 1), ("Blue Lantern", 2)], settled: false,
+                                     base: (51, 10), spacing: 0.0002)
+        XCTAssertEqual(found["apple:blue"]?.mappedID, "osm:21")
+    }
+
+    /// Two chains each have a branch on 1 and on 2, pinned by the one on 2. They don't say that Level 2 is 2: the store
+    /// mapped once, on 1, would be taken for another.
+    func testANameMappedOnBothFloorsDoesntVote() async throws {
+        let mapped = [("Solo", 1), ("Delta Cafe", 1), ("Delta Cafe", 2), ("Echo Cafe", 1), ("Echo Cafe", 2)]
+        let evidence = [("delta", "Delta Cafe", 2, 0.00124), ("echo", "Echo Cafe", 2, 0.00144)]
+        let found = try await listed([("solo", "Solo", 2)], mapped: mapped, settled: false, evidence: evidence, spacing: 0.0001)
+        XCTAssertEqual(found["apple:solo"]?.mappedID, "osm:20")
+        XCTAssertNil(found["osm:20"])
+
+        // A name mapped on one floor still votes, and outnumbers nothing by itself.
+        func poi(_ id: String, _ name: String, _ level: Double?, stated: Int? = nil) -> IndoorPOI {
+            IndoorPOI(id: id, name: name, category: .food, level: level, coordinate: .init(latitude: 40, longitude: -83), statedFloor: stated)
+        }
+        let one = poi("osm:1", "Hilltop Coffee House", 2), other = poi("osm:2", "Hilltop Coffee", 1), plain = poi("osm:3", "Plain", 2)
+        let pairs: [(IndoorPOI, IndoorPOI?)] = [(poi("a", "Hilltop Coffee House Cafe", nil, stated: 2), one), (poi("b", "Plain", nil, stated: 2), plain)]
+        XCTAssertEqual(IndoorViewModel.calibratedOffset(pairs, mapped: IndoorViewModel.twinsByName([one, plain])), 0)
+        XCTAssertNil(IndoorViewModel.calibratedOffset(pairs, mapped: IndoorViewModel.twinsByName([one, other, plain])), "a loose name too")
+    }
+
+    /// Level 1 is 0 on this map, for certain, and there is a floor below it: "Lower Level" is that one.
+    func testALowerLevelStoreIsTheOneBelowGround() async throws {
+        let found = try await listed([("low", "Starbucks", -1)], mapped: [("Starbucks", -1)], settled: true)
+        XCTAssertEqual(found["apple:low"]?.mappedID, "osm:20")
+        XCTAssertNil(found["osm:20"])
+        let both = try await listed([("one", "Starbucks", 1), ("low", "Starbucks", -1)], mapped: [("Starbucks", 0), ("Starbucks", -1)], settled: true)
+        XCTAssertEqual(both["apple:one"]?.mappedID, "osm:20")
+        XCTAssertEqual(both["apple:low"]?.mappedID, "osm:21")
+        let unmapped = try await listed([("low", "Starbucks", -1)], mapped: [("Foxtrot", -1)], settled: true)
+        XCTAssertEqual(unmapped["apple:low"]?.floors, [-1])
+        // With no floor below the ground it is the ground floor, and says how the floors are counted.
+        let ground = try await listed([("low", "Starbucks", -1)], mapped: [("Starbucks", 0)], settled: true,
+                                      evidence: [("bravo", "Bravo", 2, 0.0018)])
+        XCTAssertEqual(ground["apple:low"]?.mappedID, "osm:20")
     }
 }

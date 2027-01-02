@@ -48,7 +48,7 @@ extension IndoorViewModel {
                     guard metres(from: places[index].coordinate, to: places[other].coordinate) < twinListingReach else { return false }
                     if let a = places[index].address?.unit, let b = places[other].address?.unit, a != b { return false }
                     // OpenStreetMap having one floor here doesn't mean the building does.
-                    if let a = places[index].statedFloor, let b = places[other].statedFloor, a != b { return false }
+                    if let a = places[index].statedFloor, let b = places[other].statedFloor, !StatedFloor.canAgree(a, b) { return false }
                     if number(index) != number(other), company(index) > 0, company(other) > 0 { return false }
                     return true
                 }
@@ -76,7 +76,7 @@ extension IndoorViewModel {
         let free = mapped.filter { [.food, .shop].contains($0.category) && !taken.contains($0.id) && !listed.contains(nameKey($0.name)) }
         let others = Set((places + mapped).map { nameKey($0.name) })
         var twins: [Int: IndoorPOI] = [:], covered = Set<Int>()
-        var pairs: [(index: Int, twin: IndoorPOI, distance: Double)] = []
+        var pairs: [(index: Int, twin: IndoorPOI, unlikely: Int, distance: Double)] = []
         for index in places.indices where matched[index] == nil {
             let place = places[index]
             // Apple lists a shopping center among its own stores. A venue that is one store (Jungle Jim's) has it mapped too.
@@ -96,10 +96,10 @@ extension IndoorViewModel {
                 let words = Set(nameWords(name))
                 if near.allSatisfy({ words.isSuperset(of: nameWords($0.store.name)) }) { covered.insert(index); continue }
             }
-            pairs += near.map { (index, $0.store, $0.distance) }
+            pairs += near.map { (index, $0.store, numbering.prefers($0.store.floors, stated: place.statedFloor) ? 0 : 1, $0.distance) }
         }
         var used = Set<String>()
-        for pair in pairs.sorted(by: { ($0.distance, places[$0.index].id, $0.twin.id) < ($1.distance, places[$1.index].id, $1.twin.id) })
+        for pair in pairs.sorted(by: { ($0.unlikely, $0.distance, places[$0.index].id, $0.twin.id) < ($1.unlikely, $1.distance, places[$1.index].id, $1.twin.id) })
         where twins[pair.index] == nil && used.insert(pair.twin.id).inserted {
             twins[pair.index] = pair.twin
         }
@@ -180,6 +180,12 @@ extension IndoorViewModel {
 
     /// Stores with room for other businesses inside.
     nonisolated private static let bigStores: Set<String> = ["supermarket", "department_store", "wholesale", "general", "variety_store"]
+    /// Big stores by name, for an outline whose tags don't say it is one (`isCounter`).
+    nonisolated private static let departmentStores = [
+        "Macy's", "Bloomingdale's", "Nordstrom", "Dillard's", "JCPenney", "Kohl's", "Belk", "Von Maur", "Boscov's", "Saks Fifth Avenue",
+        "Neiman Marcus", "Bergdorf Goodman", "Hudson's Bay", "La Maison Simons", "Target", "Walmart", "Costco", "IKEA", "John Lewis",
+        "Marks & Spencer", "Selfridges", "Harrods", "El Corte Inglés", "Galeries Lafayette", "Printemps", "Liverpool", "El Palacio de Hierro"
+    ]
     /// Shops that have branches inside another store, beside the cafés, banks and the like that any big one may have.
     nonisolated private static let branchHosts: [String: [String]] = [
         "Ulta Beauty": ["Target"], "CVS Pharmacy": ["Target"], "CVS": ["Target"], "Sephora": ["Kohl's", "JCPenney"]
@@ -191,14 +197,25 @@ extension IndoorViewModel {
     nonisolated static func branchesInside(of places: [IndoorPOI], stores: [IndoorFeature]) -> Set<Int> {
         let hosts = stores.filter { $0.isArea && $0.kind == .shop && $0.name != nil }
         return Set(places.indices.filter { index in
-            let place = places[index]
-            return hosts.contains { host in
-                guard let name = host.name, !sameName(name, place.name) else { return false }
-                let known = branchHosts.contains { sameName($0.key, place.name) && $0.value.contains { sameName($0, name) } }
-                return (known || (place.category != .shop && bigStores.contains(host.subtype ?? "")))
-                    && contains(host.coordinates, place.coordinate)
-            }
+            hosts.contains { isBranch(places[index], in: $0) && contains($0.coordinates, places[index].coordinate) }
         })
+    }
+
+    /// Whether a place is of a kind that has branches inside that store: a café in any big one, CVS in Target.
+    nonisolated private static func isBranch(_ place: IndoorPOI, in host: IndoorFeature) -> Bool {
+        guard let name = host.name, !sameName(name, place.name) else { return false }
+        return (place.category != .shop && bigStores.contains(host.subtype ?? ""))
+            || branchHosts.contains { sameName($0.key, place.name) && $0.value.contains { sameName($0, name) } }
+    }
+
+    /// Whether a place pinned in a store's outline is a counter in that store, and not the store that has replaced it (#255):
+    /// the café in a department store, Lancôme in Macy's. A department store is often mapped as a bare room, or as a shop of
+    /// no kind, so those go by their names (`departmentStores`).
+    nonisolated static func isCounter(_ place: IndoorPOI, in host: IndoorFeature) -> Bool {
+        guard let name = host.name, !sameName(name, place.name) else { return false }
+        return isBranch(place, in: host)
+            || (place.category != .shop && departmentStores.contains { sameName($0, name) })
+            || counterHosts.contains { sameName($0.key, place.name) && $0.value.contains { sameName($0, name) } }
     }
 
     /// Brands sold at a counter inside another store, and the stores that have them.

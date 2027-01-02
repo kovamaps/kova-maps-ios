@@ -620,8 +620,9 @@ final class IndoorViewModel {
             .map { (poi: $0, distance: metres(from: $0.coordinate, to: place.coordinate)) }
             .filter { $0.distance < 60 }
             .filter { sameName(unqualified($0.poi.name), place.name) }
-            .filter { numbering.allows($0.poi.floors, stated: place.statedFloor, basement: true) }
-            .min { $0.distance < $1.distance }?.poi
+            .filter { numbering.allows($0.poi.floors, stated: place.statedFloor) }
+            .map { (poi: $0.poi, rank: (numbering.prefers($0.poi.floors, stated: place.statedFloor) ? 0 : 1, $0.distance)) }
+            .min { $0.rank < $1.rank }?.poi
     }
 
     /// The mapped stores a mall's listings stand for when Apple pins them more than 60 m away: Seabrook Commons'
@@ -2049,17 +2050,21 @@ final class IndoorViewModel {
         }
         var matches = match(.unknown)
         // How this venue numbers its floors against the addresses' "Level 2", from the places that have both.
-        let calibrated = Self.calibratedOffset(zip(applePlaces, matches.twins))
+        let calibrated = Self.calibratedOffset(zip(applePlaces, matches.twins), mapped: osmByName, venueLevels: venueLevels)
         let offset = VenueFloorSigns.statedOffset(in: venueBoundary, calibrated: calibrated)
         statedFloorOffset = offset
         // Where the ground floor is 0, an address's "Level 2" is the map's 2 (`StatedFloor.level`).
-        let countsGroundAsOne = (venueCenter ?? knownVenue?.center).map(VenueFloorSigns.groundIsOne) ?? true
+        let place = venueCenter ?? knownVenue?.center
+        let countsGroundAsOne = place.map(VenueFloorSigns.groundIsOne) ?? true
         let statedOffset = offset ?? (countsGroundAsOne ? nil : 0)
         // A mall's stores with no outline round them have only each other to go by.
         let floorNames = venueID.map { neighbourhood.floorNames[$0] ?? [:] } ?? IndoorFloorNames.names(in: mapped, floors: venueLevels)
-        // Once that is known, a listing is only ever the mapped store on its own floor (#251).
-        let numbering = FloorNumbering(venueLevels: venueLevels, offset: statedOffset, names: floorNames)
-        if applePlaces.contains(where: { $0.statedFloor.flatMap(numbering.level) != nil }) { matches = match(numbering) }
+        // Once that is known, a listing is only ever the mapped store on its own floor (#251). How the country counts isn't
+        // knowing it (#253), except at the airports whose numbers were checked.
+        let isChecked = place.map(VenueFloorSigns.isNumberedAsSigned) ?? false
+        let numbering = FloorNumbering(venueLevels: venueLevels, offset: offset ?? (isChecked ? 0 : nil),
+                                       assumed: countsGroundAsOne ? nil : 0, names: floorNames)
+        if applePlaces.contains(where: { $0.statedFloor != nil }) { matches = match(numbering) }
         let (far, covered, twins) = matches
         for (index, (place, twin)) in zip(applePlaces, twins).enumerated() where !covered.contains(index) {
             if twin == nil, Self.isAboveVenue(place, venueLevels: venueLevels, offset: statedOffset, names: floorNames) { continue }
@@ -2107,11 +2112,25 @@ final class IndoorViewModel {
 
     /// `StatedFloor.calibratedOffset` from listings and their mapped twins. One vote per mapped place: two Apple listings of
     /// one store are one piece of evidence, and none when they state different floors, since one of them is another branch.
-    nonisolated static func calibratedOffset(_ pairs: some Sequence<(IndoorPOI, IndoorPOI?)>) -> Double? {
+    /// A name mapped (`mapped`, as `twinsByName`) on both floors the address could mean is none either: the twin is only the branch nearer the
+    /// pin (#253). Nor is a "Lower Level" in a venue with floors below the ground, where it needn't be floor 1.
+    nonisolated static func calibratedOffset(_ pairs: some Sequence<(IndoorPOI, IndoorPOI?)>, mapped: [String: [IndoorPOI]] = [:],
+                                             venueLevels: [Double] = []) -> Double? {
         var votes: [String: (stated: Set<Int>, levels: [Double])] = [:]
         for (place, twin) in pairs {
-            guard let stated = place.statedFloor, let twin, !twin.floors.isEmpty else { continue }
+            guard var stated = place.statedFloor, let twin, !twin.floors.isEmpty else { continue }
+            if stated < 0 {
+                guard stated == -1, !venueLevels.contains(where: { $0 < 0 }) else { continue }
+                stated = 1
+            }
+            // `StatedFloor.calibratedOffset` drops a place on both candidate floors, so a name's branches count as one place.
+            let name = nameKey(unqualified(twin.name))
+            var branches = mapped[name] ?? []
+            if name != nameKey(place.name) {
+                branches += mapped.values.joined().filter { [.food, .shop].contains($0.category) && isLooselySame($0.name, place.name) }
+            }
             votes[twin.id, default: ([], twin.floors)].stated.insert(stated)
+            votes[twin.id]?.levels += branches.flatMap(\.floors)
         }
         return StatedFloor.calibratedOffset(votes.values.compactMap { vote in
             vote.stated.count == 1 ? vote.stated.first.map { ($0, vote.levels) } : nil

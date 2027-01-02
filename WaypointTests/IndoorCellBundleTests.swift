@@ -2190,6 +2190,59 @@ final class IndoorCellBundleTests: XCTestCase {
         }
     }
 
+    /// R2 goes on listing the cell and answering 404: once the plan on hand is past its 14 days, a copy Pages published since
+    /// is taken, in view or as a neighbor, and one from before isn't. R2's own replaces it when it is back (#255).
+    func testAnOldPlanR2KeepsMissingGivesWayToANewerPagesCopy() async throws {
+        for asNeighbor in [false, true] {
+            IndoorMapService.usesManifest = true
+            let cell = Cell(row: asNeighbor ? 409 : 408, column: 408), start = Date()
+            func load(_ service: IndoorMapService) async -> [Int64] {
+                if asNeighbor { await service.loadNeighboursFromCDN([cell]) } else { _ = await service.load(cell) }
+                return await service.cachedFeatures(in: [cell]).map(\.id)
+            }
+            func answer(rev: String, r2: Int?, pagesPublished: String?) {
+                CDNStub.respond = { request in
+                    if request.url?.lastPathComponent == "index.json" { return .init(body: #"{"version":1,"rev":"\#(rev)","cells":{"\#(cell.row)_408":true}}"#) }
+                    if request.url?.host == "tiles.kovamaps.com" { return r2.map { .init(body: Self.planBody(id: $0)) } ?? .init(status: 404) }
+                    return .init(body: Self.planBody(id: 1), headers: pagesPublished.map { ["Last-Modified": $0] })
+                }
+            }
+            func later(_ days: Double) -> Date { start.addingTimeInterval(days * 24 * 3600) }
+            func stamp(_ date: Date) -> String {
+                let formatter = DateFormatter()
+                formatter.locale = Locale(identifier: "en_US_POSIX")
+                formatter.timeZone = TimeZone(identifier: "GMT")
+                formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss 'GMT'"
+                return formatter.string(from: date)
+            }
+            IndoorMapService.now = { start }
+            try writeManifest(#"{"version":1,"rev":"a","cells":{"\#(cell.row)_408":true}}"#)
+            answer(rev: "a", r2: 2, pagesPublished: nil)
+            let first = await load(makeService())
+            XCTAssertEqual(first, [2])
+
+            for (day, published, expected) in [(13.0, 12.0, Int64(2)), (15, -1, 2), (16, 15, 1)] {
+                IndoorMapService.now = { later(day) }
+                answer(rev: "day \(day)", r2: nil, pagesPublished: stamp(later(published)))
+                let service = makeService()
+                _ = await load(service)
+                await service.manifestSettled()
+                let ids = await load(service)
+                XCTAssertEqual(ids, [expected], "day \(day), neighbor \(asNeighbor)")
+            }
+            XCTAssertEqual(IndoorMapService.stored(cell)?.fromPages, true)
+            XCTAssertEqual(overpassCount(), 0)
+
+            IndoorMapService.now = { later(18) }
+            answer(rev: "back", r2: 3, pagesPublished: nil)
+            let service = makeService()
+            _ = await load(service)
+            await service.manifestSettled()
+            let back = await load(service)
+            XCTAssertEqual(back, [3], "R2's copy")
+        }
+    }
+
     /// A cell R2's list has dropped is Pages' to answer, as before.
     func testACellR2DroppedComesFromPages() async throws {
         IndoorMapService.usesManifest = true
@@ -2262,6 +2315,7 @@ final class CDNStub: URLProtocol {
         var trickle = false; var counted = true
         /// Held until `open(gate)`.
         var gate: String? = nil
+        var headers: [String: String]? = nil
     }
     nonisolated(unsafe) private static var openGates: Set<String> = []
     nonisolated(unsafe) private static var allOpen = false
@@ -2333,7 +2387,7 @@ final class CDNStub: URLProtocol {
                 client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
                 return
             }
-            let response = HTTPURLResponse(url: url, statusCode: reply.status, httpVersion: nil, headerFields: nil)!
+            let response = HTTPURLResponse(url: url, statusCode: reply.status, httpVersion: nil, headerFields: reply.headers)!
             client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
             client?.urlProtocol(self, didLoad: Data((reply.body ?? "").utf8))
             client?.urlProtocolDidFinishLoading(self)
