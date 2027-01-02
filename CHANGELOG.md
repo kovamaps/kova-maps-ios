@@ -9,6 +9,7 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 - A store Apple lists on the "Lower Level" goes on the floor below ground where a mall has one, and on the ground floor where it doesn't (#253).
 - A department store keeps its outline when Apple pins it at a far door and a café or counter inside it: tapping the outline opens the store (#255).
 - A floor plan on the phone is replaced by a newer copy from the backup server once it is two weeks old and the main server still can't find it (#255).
+- In dark mode, the small labels on the turn banner and the trip card ("Then", "arrival", "min", "mi") are full white, with a soft dark halo of their own on a night map, so they stay easy to read when a bright street or a yellow highway passes under them. The glass is as clear as before, and light mode is unchanged (#256).
 - Enclosed malls such as Redi, Yorktown Center and Woodland Hills have their floor and the dimmed surroundings again. Only open-air centers such as Easton stand on the streets between their stores (#248).
 - Sister stores stay two stores: Ann Taylor and LOFT, Gap and GapKids, American Eagle and Aerie, a store and its outlet (#249).
 - A store opens when you tap its outline, and its name stands in it, when Apple pins it just outside or on the store next door, like Journeys at Easton. A store that has moved leaves its old outline to the one there now (#250).
