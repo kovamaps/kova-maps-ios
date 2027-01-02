@@ -22,7 +22,7 @@ struct NavigationSettingsView: View {
 
     @AppStorage(Preferences.speedCameraAlertsKey) private var speedCameraAlerts = true
     @AppStorage(Preferences.tollAlertsKey) private var tollAlerts = true
-    @AppStorage(Preferences.showsTrafficCamerasKey) private var showsTrafficCameras = true
+    @AppStorage(Preferences.liveCamerasKey) private var showsLiveCameras = false
 
     @AppStorage(Preferences.distanceUnitKey) private var distanceUnit = DistanceUnit.automatic.rawValue
     @AppStorage(Preferences.temperatureUnitKey) private var temperatureUnit = TemperatureUnit.automatic.rawValue
@@ -39,10 +39,10 @@ struct NavigationSettingsView: View {
     /// (`CameraWarningLaw`) it says why the Speed Cameras switch is missing.
     static func driverAlertsFooter(enforcementAllowed: Bool, banConfirmed: Bool = true) -> [String] {
         let what = enforcementAllowed
-            ? "Warnings for speed cameras, red-light cameras and tolls appear on the map as you approach them, and are spoken when Voice Guidance is on. Coverage varies. Traffic cameras appear on the map only."
+            ? "Warnings for speed cameras, red-light cameras and tolls appear on the map as you approach them, and are spoken when Voice Guidance is on. Coverage varies. Live traffic cameras appear on the map only."
             : banConfirmed
-            ? "Speed camera and speed trap warnings are off here, because the law where you're driving forbids them. Toll warnings appear on the map as you approach, and are spoken when Voice Guidance is on. Traffic cameras appear on the map only."
-            : "Speed camera and speed trap warnings are paused until Kova Maps can confirm which country you're in, because some countries nearby forbid them. Toll warnings appear on the map as you approach, and are spoken when Voice Guidance is on. Traffic cameras appear on the map only."
+            ? "Speed camera and speed trap warnings are off here, because the law where you're driving forbids them. Toll warnings appear on the map as you approach, and are spoken when Voice Guidance is on. Live traffic cameras appear on the map only."
+            : "Speed camera and speed trap warnings are paused until Kova Maps can confirm which country you're in, because some countries nearby forbid them. Toll warnings appear on the map as you approach, and are spoken when Voice Guidance is on. Live traffic cameras appear on the map only."
         return [
             what,
             "Your iPhone matches your location against nearby cameras and tolls. To find them, Kova Maps sends the surrounding area, a few kilometers across, to OpenStreetMap's Overpass servers and to Kova's server. Map and routing services may receive your precise location. You can get alerts without filing a report.",
@@ -116,9 +116,10 @@ struct NavigationSettingsView: View {
                 Toggle(isOn: $tollAlerts) {
                     Label("Tolls", systemImage: "dollarsign.circle.fill")
                 }
-                Toggle(isOn: $showsTrafficCameras) {
-                    Label("Traffic Cameras on Map", systemImage: "video.fill")
+                Toggle(isOn: $showsLiveCameras) {
+                    Label("Live Cameras on Map", systemImage: "video.fill")
                 }
+                .accessibilityIdentifier("liveCamerasSettingToggle")
             } header: {
                 Text(Self.driverAlertsHeader)
                     .accessibilityIdentifier("driverAlertsHeader")

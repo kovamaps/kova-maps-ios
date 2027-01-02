@@ -72,7 +72,7 @@ struct PreferencesTests {
     @Test func newSettingsDefaultToTheOldBehaviour() {
         let defaults = makeDefaults()
         #expect(Preferences.tollAlerts(defaults))
-        #expect(Preferences.showsTrafficCameras(defaults))
+        #expect(!Preferences.liveCameras(defaults), "a layer somebody asks for")
         #expect(Preferences.pausesSpokenAudio(defaults))
         #expect(Preferences.laneGuidance(defaults))
         #expect(Preferences.autoZoom(defaults))
@@ -129,15 +129,14 @@ struct PreferencesTests {
         defaults.set(false, forKey: Preferences.speedCameraAlertsKey)
         Preferences.migrate(defaults)
         #expect(!Preferences.tollAlerts(defaults))
-        #expect(!Preferences.showsTrafficCameras(defaults))
         #expect(!Preferences.anyCameraAlerts(defaults))
         // From then on each switch is its own: cameras back on doesn't bring tolls with it.
         defaults.set(true, forKey: Preferences.speedCameraAlertsKey)
         Preferences.migrate(defaults)
         #expect(!Preferences.tollAlerts(defaults))
-        defaults.removeObject(forKey: Preferences.showsTrafficCamerasKey)
+        defaults.removeObject(forKey: Preferences.tollAlertsKey)
         Preferences.migrate(defaults)
-        #expect(Preferences.showsTrafficCameras(defaults), "the migration runs only once")
+        #expect(Preferences.tollAlerts(defaults), "the migration runs only once")
         defaults.set(true, forKey: Preferences.tollAlertsKey)
         defaults.set(false, forKey: Preferences.speedCameraAlertsKey)
         #expect(Preferences.tollAlerts(defaults))
@@ -152,13 +151,21 @@ struct PreferencesTests {
         fresh.set(false, forKey: Preferences.speedCameraAlertsKey)
         Preferences.migrate(fresh)
         #expect(Preferences.tollAlerts(fresh))
-        #expect(Preferences.showsTrafficCameras(fresh))
         let chosen = makeDefaults()
         chosen.set(false, forKey: Preferences.speedCameraAlertsKey)
-        chosen.set(true, forKey: Preferences.showsTrafficCamerasKey)
+        chosen.set(true, forKey: Preferences.tollAlertsKey)
         Preferences.migrate(chosen)
-        #expect(Preferences.showsTrafficCameras(chosen))
-        #expect(!Preferences.tollAlerts(chosen))
+        #expect(Preferences.tollAlerts(chosen))
+    }
+
+    /// The New York pins were on unless turned off; whatever was stored for them, the layer that
+    /// took their place starts off.
+    @Test func liveCamerasStartOffForEveryone() {
+        let defaults = makeDefaults()
+        defaults.set(true, forKey: "waypoint.showsTrafficCameras")
+        Preferences.migrate(defaults)
+        #expect(!Preferences.liveCameras(defaults))
+        #expect(Preferences.bool(Preferences.liveCamerasFoldedKey, default: true, defaults))
     }
 
     @Test func eachCameraTypeFollowsItsGroupsSwitch() {
@@ -171,13 +178,11 @@ struct PreferencesTests {
         defaults.set(false, forKey: Preferences.speedCameraAlertsKey)
         #expect(!Preferences.alerts(for: .speedTrap, defaults, enforcementAllowed: true))
         #expect(!Preferences.alerts(for: .averageSpeed, defaults, enforcementAllowed: true))
-        #expect(Preferences.anyCameraAlerts(defaults, enforcementAllowed: true), "traffic cameras still on")
-        defaults.set(false, forKey: Preferences.showsTrafficCamerasKey)
         #expect(!Preferences.anyCameraAlerts(defaults, enforcementAllowed: true))
     }
 
     /// Where camera warnings are illegal, enforcement is off whatever the stored switch says;
-    /// tolls and webcams keep their own switches, and the stored choice is untouched.
+    /// tolls keep their own switch, and the stored choice is untouched.
     @Test func enforcementAlertsNeedALegalCountry() {
         let defaults = makeDefaults()
         for type in SpeedCamera.CameraType.allCases {
@@ -188,7 +193,6 @@ struct PreferencesTests {
         #expect(Preferences.showsSpeedTraps(defaults, enforcementAllowed: true))
         #expect(Preferences.speedCameraAlerts(defaults), "the stored choice is kept for a legal country")
         defaults.set(false, forKey: Preferences.tollAlertsKey)
-        defaults.set(false, forKey: Preferences.showsTrafficCamerasKey)
         #expect(Preferences.anyCameraAlerts(defaults, enforcementAllowed: true))
         #expect(!Preferences.anyCameraAlerts(defaults, enforcementAllowed: false))
     }

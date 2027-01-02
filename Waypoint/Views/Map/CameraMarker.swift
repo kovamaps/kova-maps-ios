@@ -70,13 +70,6 @@ struct CameraMarker: View {
         case .fixedRadar, .averageSpeed, .speedTrap, .redLight, .redLightSpeed:
             CameraPin(type: camera.type, limit: limitNumber.flatMap(Int.init), diameter: side * 1.08,
                       alert: isAhead ? ringColor : nil)
-        case .trafficCamera:
-            Image(systemName: "video.fill")
-                .font(.system(size: side * 0.5, weight: .bold))
-                .foregroundStyle(.white)
-                .frame(width: side, height: side)
-                .background(camera.type.tint.gradient, in: RoundedRectangle(cornerRadius: corner, style: .continuous))
-                .overlay { RoundedRectangle(cornerRadius: corner, style: .continuous).stroke(.white, lineWidth: 1.5) }
         case .tollGantry, .tollBooth:
             plaque
         }

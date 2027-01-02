@@ -8,7 +8,7 @@ import Synchronization
 ///
 /// Fixed, red-light and average-speed camera warnings and reported speed traps
 /// (`CameraAlertGroup.enforcement`) are switched off and hidden in these countries, whatever
-/// the Speed Camera Alerts setting says. Tolls and traffic webcams are unaffected.
+/// the Speed Camera Alerts setting says. Tolls are unaffected.
 ///
 /// Sources. Where a country's law clearly bans detectors but its treatment of GPS or app
 /// warnings is disputed, the country is listed anyway: a missed warning costs a driver

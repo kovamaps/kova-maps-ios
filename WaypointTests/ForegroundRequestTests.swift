@@ -325,37 +325,6 @@ final class ForegroundRequestTests: XCTestCase {
         weather.airQuality.answer(nil)
     }
 
-    // MARK: Traffic camera
-
-    func testACameraOpenedInTheBackgroundLoadsNothingUntilTheReturn() throws {
-        let picture = try XCTUnwrap(URL(string: "https://example.com/camera/1?size=big"))
-        let start = Date(timeIntervalSince1970: 1_000)
-        var frames = TrafficCameraFrames(isShowing: false, at: start)
-        XCTAssertNil(frames.url(for: picture))
-        frames.next(at: start.addingTimeInterval(4))
-        XCTAssertNil(frames.url(for: picture))
-        frames.show(true, at: start.addingTimeInterval(8))
-        XCTAssertEqual(frames.url(for: picture)?.absoluteString, "https://example.com/camera/1?size=big&t=1008000")
-        XCTAssertNil(frames.url(for: nil))
-    }
-
-    func testACameraAsksForOneNewPictureOnReturnThenOnePerInterval() throws {
-        let picture = try XCTUnwrap(URL(string: "https://example.com/camera/1"))
-        let start = Date(timeIntervalSince1970: 1_000)
-        var frames = TrafficCameraFrames(isShowing: true, at: start)
-        let first = try XCTUnwrap(frames.url(for: picture))
-        frames.show(false, at: start.addingTimeInterval(1))
-        XCTAssertNil(frames.url(for: picture))
-        frames.show(true, at: start.addingTimeInterval(60))
-        let returned = try XCTUnwrap(frames.url(for: picture))
-        XCTAssertNotEqual(returned, first)
-        // The scene coming forward, then its being active: one return.
-        frames.show(true, at: start.addingTimeInterval(61))
-        XCTAssertEqual(frames.url(for: picture), returned)
-        frames.next(at: start.addingTimeInterval(64))
-        XCTAssertNotEqual(frames.url(for: picture), returned)
-    }
-
     // MARK: The phone's screen
 
     /// What a sheet starts from, put up in the background or not, with the car connected or not.

@@ -625,7 +625,7 @@ final class CameraReviewFixTests: XCTestCase {
         let perArea = [SpeedCameraService.mergingTollLanes(west), SpeedCameraService.mergingTollLanes(east)]
         XCTAssertEqual(perArea.map(\.count), [1, 1], "each area holds its own half")
         for areas in [perArea, perArea.reversed()] {
-            let shown = SpeedCameraService.combined(reports: [], areas: areas, traffic: [], trafficAreas: [], tollsAndTraffic: true)
+            let shown = SpeedCameraService.combined(reports: [], areas: areas, tollsAndTraffic: true)
             XCTAssertEqual(shown.count, 1)
             XCTAssertEqual(shown.first?.id, SpeedCamera.stableID(osmNodeID: 1_934_649_422), "the lowest OSM id stands for the gantry")
         }
@@ -641,7 +641,7 @@ final class CameraReviewFixTests: XCTestCase {
         let b = SpeedCameraService.mergingTollLanes([toll(1, north(0).0, north(0).1), toll(7, north(-120).0, north(-120).1)])
         let booth = CLLocationCoordinate2D(latitude: north(-120).0, longitude: north(-120).1)
         for areas in [[a, b], [b, a]] {
-            let shown = SpeedCameraService.combined(reports: [], areas: areas, traffic: [], trafficAreas: [], tollsAndTraffic: true)
+            let shown = SpeedCameraService.combined(reports: [], areas: areas, tollsAndTraffic: true)
             XCTAssertEqual(shown.map(\.id), [SpeedCamera.stableID(osmNodeID: 1)])
             XCTAssertTrue(shown.first?.points.contains { RadarGeometry.distance(from: $0, to: booth) < 1 } ?? false,
                           "the driven carriageway's booth is kept")
@@ -676,31 +676,15 @@ final class CameraReviewFixTests: XCTestCase {
         XCTAssertEqual(said, [.camera(.tollGantry)], "one gantry, one warning")
     }
 
-    func testTowerSwitchHidesTollsAndTrafficCameras() {
-        let traffic = SpeedCamera(id: UUID(), coordinate: .init(latitude: 40.70, longitude: -73.95), headingDegrees: 0, beamAngle: 360,
-                                  rangeMeters: 0, type: .trafficCamera)
+    func testTowerSwitchHidesTolls() {
         let radar = SpeedCamera(id: UUID(), coordinate: .init(latitude: 40.70, longitude: -73.951), headingDegrees: 0, beamAngle: 60,
                                 rangeMeters: 200, type: .fixedRadar)
-        let area = SpeedCameraService.tileKey(for: traffic.coordinate)
-        let on = SpeedCameraService.combined(reports: [], areas: [[toll(1, 40.70, -73.952), radar]], traffic: [traffic],
-                                             trafficAreas: [area], tollsAndTraffic: true)
-        XCTAssertEqual(Set(on.map(\.type)), [.tollGantry, .fixedRadar, .trafficCamera])
-        let off = SpeedCameraService.combined(reports: [], areas: [[toll(1, 40.70, -73.952), radar]], traffic: [traffic],
-                                              trafficAreas: [area], tollsAndTraffic: false)
+        let on = SpeedCameraService.combined(reports: [], areas: [[toll(1, 40.70, -73.952), radar]], tollsAndTraffic: true)
+        XCTAssertEqual(Set(on.map(\.type)), [.tollGantry, .fixedRadar])
+        let off = SpeedCameraService.combined(reports: [], areas: [[toll(1, 40.70, -73.952), radar]], tollsAndTraffic: false)
         XCTAssertEqual(off.map(\.type), [.fixedRadar])
-        // Markers: webcams on their own condition, not the enforcement-alert setting.
-        XCTAssertEqual(MapScreen.cameraMarkers(on, alertsOn: false, tollsAndTraffic: true).map(\.type), [.trafficCamera])
+        XCTAssertTrue(MapScreen.cameraMarkers(on, alertsOn: false, tollsAndTraffic: true).isEmpty)
         XCTAssertTrue(MapScreen.cameraMarkers(on, alertsOn: true, tollsAndTraffic: false).allSatisfy { $0.type == .fixedRadar })
-    }
-
-    /// Traffic webcams show around the areas asked about even when Overpass failed for them
-    /// (no mapped area held at all).
-    func testTrafficCamerasDoNotNeedOverpass() {
-        let traffic = SpeedCamera(id: UUID(), coordinate: .init(latitude: 40.70, longitude: -73.95), headingDegrees: 0, beamAngle: 360,
-                                  rangeMeters: 0, type: .trafficCamera)
-        let shown = SpeedCameraService.combined(reports: [], areas: [], traffic: [traffic],
-                                                trafficAreas: [SpeedCameraService.tileKey(for: traffic.coordinate)], tollsAndTraffic: true)
-        XCTAssertEqual(shown.count, 1)
     }
 
     func testOverpassFallbackDropsMailRuAndIsBounded() {
@@ -850,7 +834,7 @@ final class CameraReviewFixTests: XCTestCase {
         now = now.addingTimeInterval(0.1)
         let farBooth = toll(1, east(800, north: 60).latitude, east(800, north: 60).longitude)
         let laneOnRoute = toll(2, east(805).latitude, east(805).longitude)
-        let shown = SpeedCameraService.combined(reports: [], areas: [[laneOnRoute], [farBooth]], traffic: [], trafficAreas: [], tollsAndTraffic: true)
+        let shown = SpeedCameraService.combined(reports: [], areas: [[laneOnRoute], [farBooth]], tollsAndTraffic: true)
         XCTAssertEqual(shown.map(\.id), [farBooth.id], "one toll, the lowest id")
         let alertable = CameraAlertCenter.alertable(shown, navigation: navigation, speed: 20)
         XCTAssertEqual(alertable.map(\.id), [farBooth.id])
@@ -864,7 +848,7 @@ final class CameraReviewFixTests: XCTestCase {
         func north(_ metres: Double) -> (Double, Double) { (40.60 + metres / 111_320, -74.05) }
         let a = SpeedCameraService.mergingTollLanes([toll(1, north(0).0, north(0).1), toll(5, north(100).0, north(100).1)])
         let b = SpeedCameraService.mergingTollLanes([toll(3, north(180).0, north(180).1)])
-        let shown = SpeedCameraService.combined(reports: [], areas: [a, b], traffic: [], trafficAreas: [], tollsAndTraffic: true)
+        let shown = SpeedCameraService.combined(reports: [], areas: [a, b], tollsAndTraffic: true)
         XCTAssertEqual(shown.map(\.id), [SpeedCamera.stableID(osmNodeID: 1)])
     }
 

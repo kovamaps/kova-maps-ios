@@ -44,4 +44,13 @@ final class NavigationCameraLayoutTests: XCTestCase {
         XCTAssertLessThan((expanded.top + 956 - expanded.bottom) / 2,
                           (collapsed.top + 956 - collapsed.bottom) / 2)
     }
+
+    /// The smallest phone with an open live camera picture on a drive: the car stays above it.
+    func testAnOpenCameraPictureLeavesTheCarInView() {
+        let height = 667.0, covered = 372.0
+        let padding = NavigationCameraLayout.padding(height: height, topCoverage: 160, bottomCoverage: covered,
+                                                     bottomLimit: NavigationCameraLayout.pictureBottomLimit)
+        let driverY = (Double(padding.top) + height - Double(padding.bottom)) / 2
+        XCTAssertLessThan(driverY, height - covered - 20)
+    }
 }

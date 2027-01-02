@@ -90,16 +90,6 @@ final class RemoteKillSwitchTests: XCTestCase {
 
     // MARK: - Camera coordinates
 
-    func testNYCCameraOffTheGlobeIsDropped() throws {
-        let body = Data("""
-        [{"id":"0b0c1a2e-0000-4000-8000-000000000001","name":"Bad","latitude":1e300,"longitude":-73.9,"isOnline":"true","imageUrl":"https://webcams.nyctmc.org/a.jpg"},
-         {"id":"0b0c1a2e-0000-4000-8000-000000000002","name":"Bad lon","latitude":40.7,"longitude":-500,"isOnline":"true","imageUrl":"https://webcams.nyctmc.org/b.jpg"},
-         {"id":"0b0c1a2e-0000-4000-8000-000000000003","name":"Good","latitude":40.7,"longitude":-73.9,"isOnline":"true","imageUrl":"https://webcams.nyctmc.org/c.jpg"}]
-        """.utf8)
-        let cameras = try SpeedCameraService.parseNYCTrafficCameras(body)
-        XCTAssertEqual(cameras.map(\.name), ["Good"])
-    }
-
     func testAreaCheckRefusesCoordinatesOffTheGlobe() {
         let key = SpeedCameraService.tileKey(for: CLLocationCoordinate2D(latitude: 40.7, longitude: -73.9))
         XCTAssertTrue(SpeedCameraService.areaContains(key, CLLocationCoordinate2D(latitude: 40.7, longitude: -73.9)))
