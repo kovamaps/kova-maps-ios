@@ -68,13 +68,18 @@ struct MapModesCard: View {
     @Binding var look: MapLook
     let onClose: () -> Void
     @Environment(\.dynamicTypeSize) private var typeSize
+    @AppStorage(Preferences.liveCamerasKey) private var showsLiveCameras = false
+    /// No switch for a layer Kova Tower has turned off.
+    @State private var allowsLiveCameras = RemoteFlags.allows(.tollTrafficCameras)
+
+    private var height: CGFloat { allowsLiveCameras ? 336 : 300 }
 
     var body: some View {
         // The sheet is as tall as the card at ordinary text sizes. Larger text scrolls, and can
         // be pulled up; at the accessibility sizes the rows wrap too.
         ScrollView { card }
             .scrollBounceBehavior(.basedOnSize)
-            .presentationDetents(typeSize > .large ? [.height(300), .large] : [.height(300)])
+            .presentationDetents(typeSize > .large ? [.height(height), .large] : [.height(height)])
     }
 
     /// Side by side, or `count` to a row at the accessibility sizes.
@@ -124,10 +129,26 @@ struct MapModesCard: View {
             }
 
             lookPicker
+            if allowsLiveCameras { liveCamerasToggle }
         }
         .padding(.horizontal, 26)
         .padding(.top, 20)
         .padding(.bottom, 8)
+    }
+
+    /// Drawn over whichever map is chosen, so it is a switch of its own.
+    private var liveCamerasToggle: some View {
+        Toggle(isOn: $showsLiveCameras) {
+            Label {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Live Cameras").font(.subheadline.weight(.semibold))
+                    Text("Pictures from public traffic cameras").font(.caption).foregroundStyle(.secondary)
+                }
+            } icon: {
+                Image(systemName: "video.fill").foregroundStyle(.blue)
+            }
+        }
+        .accessibilityIdentifier("liveCamerasToggle")
     }
 
     /// Waypoint's own addition: the map's light is yours to choose, separate from the phone's.

@@ -11,11 +11,11 @@ final class CameraMarkerRenderTests: XCTestCase {
     func testMarkerReuse() {
         let cache = CameraMarkerCache()
         let camera = SpeedCamera(id: UUID(), coordinate: .init(latitude: 40, longitude: -74),
-            headingDegrees: 0, beamAngle: 360, rangeMeters: 50, type: .trafficCamera, maxSpeedKph: nil)
+            headingDegrees: 0, beamAngle: 360, rangeMeters: 50, type: .tollGantry, maxSpeedKph: nil)
         var builds = 0
         for miles in [true, true, false] {
-            let key = CameraMarkerCache.Key(revision: 1, enforcement: false, tolls: false,
-                                            traffic: true, miles: miles, ahead: nil)
+            let key = CameraMarkerCache.Key(revision: 1, enforcement: false, tolls: true,
+                                            miles: miles, ahead: nil)
             _ = cache.markers(key: key, cameras: [camera]) { item in
                 builds += 1
                 return MapViewAnnotation(coordinate: item.coordinate) { EmptyView() }

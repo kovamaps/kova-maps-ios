@@ -25,9 +25,6 @@ struct SpeedCamera: Identifiable, Hashable, Sendable {
         case tollGantry
         /// A staffed or machine toll plaza across the road. OSM `barrier=toll_booth`.
         case tollBooth
-        /// A traffic-watch camera (a DOT webcam). It sees the road but issues nothing, so it
-        /// is drawn on the map with its live picture and never alerts.
-        case trafficCamera
 
         var id: String { rawValue }
 
@@ -40,7 +37,6 @@ struct SpeedCamera: Identifiable, Hashable, Sendable {
             case .fixedRadar: "Speed Camera"
             case .tollGantry: "Toll Camera"
             case .tollBooth: "Toll Plaza"
-            case .trafficCamera: "Traffic Camera"
             }
         }
 
@@ -55,7 +51,6 @@ struct SpeedCamera: Identifiable, Hashable, Sendable {
             case .fixedRadar: "Speed camera"
             case .tollGantry: "Toll"
             case .tollBooth: "Toll plaza"
-            case .trafficCamera: "Traffic camera"
             }
         }
 
@@ -67,7 +62,6 @@ struct SpeedCamera: Identifiable, Hashable, Sendable {
             case .fixedRadar: "dot.radiowaves.forward"
             case .tollGantry: "dollarsign"
             case .tollBooth: "dollarsign.square.fill"
-            case .trafficCamera: "video.fill"
             }
         }
 
@@ -80,7 +74,6 @@ struct SpeedCamera: Identifiable, Hashable, Sendable {
             case .averageSpeed: .purple
             case .fixedRadar: .cyan
             case .tollGantry, .tollBooth: .indigo
-            case .trafficCamera: .blue
             }
         }
 
@@ -92,7 +85,7 @@ struct SpeedCamera: Identifiable, Hashable, Sendable {
             case .averageSpeed: 40
             case .fixedRadar: 40
             // A gantry spans every lane and a plaza the whole road: no useful direction.
-            case .tollGantry, .tollBooth, .trafficCamera: 360
+            case .tollGantry, .tollBooth: 360
             }
         }
 
@@ -105,13 +98,8 @@ struct SpeedCamera: Identifiable, Hashable, Sendable {
             case .fixedRadar: 100
             case .tollGantry: 60
             case .tollBooth: 80
-            case .trafficCamera: 40
             }
         }
-
-        /// Whether the driver is warned about it. A traffic webcam fines nobody; warning about
-        /// one would teach drivers to tune the warnings out.
-        var alertsDriver: Bool { self != .trafficCamera }
 
         /// Toll points bill the plate whatever the speed, so there is no limit to hold and no
         /// "over the limit" to say.
@@ -141,8 +129,6 @@ struct SpeedCamera: Identifiable, Hashable, Sendable {
     var reportedAt: Date? = nil
     /// What the source calls it: "Verrazzano-Narrows Bridge", "QBB @ Crescent St".
     var name: String? = nil
-    /// A live still from a traffic camera, refreshed by the source every few seconds.
-    var liveImageURL: URL? = nil
     /// The other toll points merged into this one (one per lane or carriageway of the same
     /// gantry or plaza). The representative can be the far carriageway's node; the route is
     /// judged against all of them.
@@ -160,7 +146,7 @@ struct SpeedCamera: Identifiable, Hashable, Sendable {
     func relocated(to point: CLLocationCoordinate2D) -> SpeedCamera {
         var moved = SpeedCamera(id: id, coordinate: point, headingDegrees: headingDegrees, beamAngle: beamAngle,
                                 rangeMeters: rangeMeters, type: type, maxSpeedKph: maxSpeedKph, reportedAt: reportedAt,
-                                name: name, liveImageURL: liveImageURL)
+                                name: name)
         moved.watchesNamedTraffic = watchesNamedTraffic
         moved.members = points.filter { $0.latitude != point.latitude || $0.longitude != point.longitude }
         return moved
@@ -172,7 +158,7 @@ struct SpeedCamera: Identifiable, Hashable, Sendable {
         var both = SpeedCamera(id: id, coordinate: coordinate, headingDegrees: headingDegrees,
                                beamAngle: isOmnidirectional ? 360 : max(beamAngle, type.defaultBeamAngle),
                                rangeMeters: max(rangeMeters, type.defaultRangeMeters), type: type,
-                               maxSpeedKph: maxSpeedKph ?? limit, reportedAt: reportedAt, name: name, liveImageURL: liveImageURL)
+                               maxSpeedKph: maxSpeedKph ?? limit, reportedAt: reportedAt, name: name)
         both.members = members
         both.watchesNamedTraffic = watchesNamedTraffic
         return both
@@ -183,7 +169,7 @@ struct SpeedCamera: Identifiable, Hashable, Sendable {
         var one = SpeedCamera(id: id, coordinate: coordinate, headingDegrees: headingDegrees,
                               beamAngle: isOmnidirectional ? 360 : type.defaultBeamAngle,
                               rangeMeters: type.defaultRangeMeters, type: type,
-                              maxSpeedKph: type == .redLight ? nil : maxSpeedKph, reportedAt: reportedAt, name: name, liveImageURL: liveImageURL)
+                              maxSpeedKph: type == .redLight ? nil : maxSpeedKph, reportedAt: reportedAt, name: name)
         one.members = members
         one.watchesNamedTraffic = watchesNamedTraffic
         return one
@@ -210,7 +196,6 @@ struct SpeedCamera: Identifiable, Hashable, Sendable {
             && lhs.type == rhs.type
             && lhs.maxSpeedKph == rhs.maxSpeedKph
             && lhs.name == rhs.name
-            && lhs.liveImageURL == rhs.liveImageURL
     }
 
     func hash(into hasher: inout Hasher) {

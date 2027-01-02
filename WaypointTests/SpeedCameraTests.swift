@@ -448,7 +448,7 @@ final class DemoDriveTests: XCTestCase {
 
 /// Tolls and traffic webcams: what the OSM and NYC DOT data turn into, and which of them the
 /// driver is warned about.
-final class TollAndTrafficCameraTests: XCTestCase {
+final class TollCameraTests: XCTestCase {
     private func parse(_ json: String) throws -> [SpeedCamera] {
         try SpeedCameraService.parseOverpass(Data(json.utf8))
     }
@@ -510,26 +510,9 @@ final class TollAndTrafficCameraTests: XCTestCase {
         XCTAssertEqual(cameras.map(\.type), [.tollGantry])
     }
 
-    func testNYCListKeepsOnlyOnlineCamerasWithPictures() throws {
-        let json = """
-        [{"id":"1b3248f9-f26e-4f36-943f-b7a7731595fb","name":"QBB @ Crescent St","latitude":40.750889,"longitude":-73.940613,
-          "isOnline":"true","imageUrl":"https://webcams.nyctmc.org/api/cameras/1b3248f9-f26e-4f36-943f-b7a7731595fb/image"},
-         {"id":"8afc5cd6-f735-47e8-bd57-6e6d3b81b442","name":"Offline","latitude":40.71,"longitude":-73.96,
-          "isOnline":"false","imageUrl":"https://webcams.nyctmc.org/x"},
-         {"id":"not-a-uuid","name":"Bad","latitude":40.71,"longitude":-73.96,"isOnline":"true","imageUrl":"https://x"},
-         {"id":"09afb231-ef10-470f-bf54-0f44fc2dc18f","name":"Plain http","latitude":40.8,"longitude":-73.8,
-          "isOnline":"true","imageUrl":"http://insecure.example/x"}]
-        """
-        let cameras = try SpeedCameraService.parseNYCTrafficCameras(Data(json.utf8))
-        XCTAssertEqual(cameras.count, 1)
-        XCTAssertEqual(cameras.first?.type, .trafficCamera)
-        XCTAssertEqual(cameras.first?.name, "QBB @ Crescent St")
-        XCTAssertNotNil(cameras.first?.liveImageURL)
-    }
-
-    func testTrafficCameraNeverAlertsButATollDoes() {
+    func testATollAlertsWithoutALimit() {
         let here = CLLocationCoordinate2D(latitude: 40.75, longitude: -73.94)
-        // Heading due north at 20 m/s, 150 m short of both.
+        // Heading due north at 20 m/s, 150 m short of it.
         let ahead = RadarGeometry.destination(from: here, bearingDegrees: 0, distanceMeters: 150)
         let fix = CLLocation(coordinate: here, altitude: 0, horizontalAccuracy: 5, verticalAccuracy: 5,
                              course: 0, speed: 20, timestamp: Date())
@@ -537,8 +520,7 @@ final class TollAndTrafficCameraTests: XCTestCase {
             SpeedCamera(id: UUID(), coordinate: ahead, headingDegrees: 0, beamAngle: 360,
                         rangeMeters: type.defaultRangeMeters, type: type)
         }
-        XCTAssertNil(SpeedCameraAlertEvaluator.evaluate(location: fix, cameras: [camera(.trafficCamera)]))
-        let toll = SpeedCameraAlertEvaluator.evaluate(location: fix, cameras: [camera(.trafficCamera), camera(.tollGantry)])
+        let toll = SpeedCameraAlertEvaluator.evaluate(location: fix, cameras: [camera(.tollGantry)])
         XCTAssertEqual(toll?.camera.type, .tollGantry)
         XCTAssertEqual(toll?.level, .approaching)
         XCTAssertEqual(toll?.isOverLimit, false)
@@ -620,7 +602,7 @@ final class OfficialCameraMergeTests: XCTestCase {
 
     /// As a held area draws them: OpenStreetMap's camera and the city's record.
     private func held(_ mapped: [SpeedCamera], city: [SpeedCamera]) -> [SpeedCamera] {
-        SpeedCameraService.combined(reports: [], areas: [mapped], city: [city], traffic: [], trafficAreas: [], tollsAndTraffic: true)
+        SpeedCameraService.combined(reports: [], areas: [mapped], city: [city], tollsAndTraffic: true)
     }
 
     private func device(_ type: SpeedCamera.CameraType, north metres: Double = 0, heading: Double?, kph: Int? = nil) -> SpeedCamera {
@@ -766,7 +748,7 @@ final class OfficialCameraPublishTests: XCTestCase {
         let agency = SpeedCamera(id: UUID(), coordinate: .init(latitude: 38.90003, longitude: -77.0), headingDegrees: 5,
                                  beamAngle: 60, rangeMeters: 60, type: .redLight)
         let shown = SpeedCameraService.combined(reports: [], areas: [[osm], []], official: [[], [agency]],
-                                                traffic: [], trafficAreas: [], tollsAndTraffic: true)
+                                                tollsAndTraffic: true)
         XCTAssertEqual(shown.map(\.id), [agency.id])
     }
 

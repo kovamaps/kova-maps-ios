@@ -13,6 +13,8 @@ struct MapboxCameraContext {
     /// Everything on screen, corner to corner. Not centred on the camera target: tilted, the
     /// view reaches much farther ahead than behind, which `region` (centred) can't say.
     var visibleBounds: OfflineMapBounds? = nil
+    /// Mapbox's own zoom level.
+    var zoom: Double = 0
 }
 
 enum MapboxCameraBridge {
@@ -192,6 +194,11 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     var transitRoute: () -> TransitRouteContent = { TransitRouteContent() }
     /// The buses on the ride under way, where they last reported (`MapboxLiveBusLayers`).
     var liveBuses: () -> LiveBusContent = { LiveBusContent() }
+    /// The live traffic cameras (`MapboxLiveCameraLayers`).
+    var liveCameras: () -> LiveCameraMarks = { LiveCameraMarks() }
+    var onSelectLiveCamera: (String) -> Void = { _ in }
+    /// A count of them was tapped: where it is, and how far the camera comes in for it to open up.
+    var onOpenLiveCameraCount: (CLLocationCoordinate2D, Double) -> Void = { _, _ in }
     /// Neighbourhood names off: the map gives them the room before a station's lines.
     var hidesPlaceLabels = false
     /// Indoor floor plans replace the extruded buildings, which would otherwise cover them. The
@@ -362,7 +369,7 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                               distance: MapboxCameraBridge.distance(zoom: camera.zoom, latitude: camera.center.latitude,
                                                                   height: size.height),
                               heading: camera.bearing, pitch: camera.pitch),
-            visibleBounds: Self.visibleBounds(map, size: size)))
+            visibleBounds: Self.visibleBounds(map, size: size), zoom: camera.zoom))
     }
 
     /// How many place labels the driving map shows, on Standard's 1–5 scale (3 is its default).
@@ -470,6 +477,28 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                          showLandmarkIcons: fineDetail && !flattenBuildings && mode != .transit)
     }
 
+    /// The live cameras lie over the place labels, so a tap asks them first.
+    @MapboxMaps.MapContentBuilder
+    private func liveCameraTaps(proxy: MapboxMaps.MapProxy, height: CGFloat) -> some MapboxMaps.MapContent {
+        ForEvery(MapboxLiveCameraLayers.cameraLayerIDs, id: \.self) { layer in
+            TapInteraction(.layer(layer), radius: Self.placeTapRadius) { feature, _ in
+                guard let id = (feature.properties["id"] ?? nil)?.string else { return false }
+                onSelectLiveCamera(id)
+                return true
+            }
+        }
+        TapInteraction(.layer(MapboxLiveCameraLayers.countLayer), radius: 4) { feature, _ in
+            guard case let .point(point) = feature.geometry, let map = proxy.map else { return false }
+            map.getGeoJsonClusterExpansionZoom(forSourceId: MapboxLiveCameraLayers.clusterSource, feature: feature.originalFeature) { result in
+                let asked = (try? result.get().value as? NSNumber)?.doubleValue
+                let zoom = min(asked ?? .infinity, map.cameraState.zoom + 4)
+                onOpenLiveCameraCount(point.coordinates, MapboxCameraBridge.distance(
+                    zoom: zoom + 0.2, latitude: point.coordinates.latitude, height: height))
+            }
+            return true
+        }
+    }
+
     /// The map itself with its own (Mapbox) modifiers. Split from `body` so neither half is too
     /// long a single expression for the type checker.
     @ViewBuilder
@@ -480,6 +509,7 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
         // (builds 31 to 33, seen on the CarPlay Simulator).
         MapboxMaps.Map(viewport: mapViewport(height: geometry.size.height)) {
             content()
+            liveCameraTaps(proxy: proxy, height: geometry.size.height)
             // A finger is wider than an icon: about 10pt of slack, as Apple's map gives.
             TapInteraction(.standardPoi, radius: Self.placeTapRadius) { poi, _ in
                 let item = MKMapItem(location: CLLocation(latitude: poi.coordinate.latitude,
@@ -705,6 +735,7 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
         puckFeed.transit.set(transit())
         puckFeed.transitRoute.set(transitRoute())
         puckFeed.liveBuses.set(liveBuses())
+        puckFeed.liveCameras.set(liveCameras())
         restartGlide(proxy: proxy, geometry: geometry)
         guard !appliedInitialCamera else { return }
         appliedInitialCamera = true
@@ -833,6 +864,7 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
             ObservedChange(value: transit) { _, value in puckFeed.transit.set(value) }
             ObservedChange(value: transitRoute) { _, value in puckFeed.transitRoute.set(value) }
             ObservedChange(value: liveBuses) { _, value in puckFeed.liveBuses.set(value) }
+            ObservedChange(value: liveCameras) { _, value in puckFeed.liveCameras.set(value) }
         }
         .onChange(of: glide) { _, value in
             if value {
@@ -1369,6 +1401,7 @@ final class MapboxPuckFeed {
     let transit = MapboxTransitLayers()
     let transitRoute = MapboxTransitRouteLayers()
     let liveBuses = MapboxLiveBusLayers()
+    let liveCameras = MapboxLiveCameraLayers()
 
     func install(on proxy: MapboxMaps.MapProxy) {
         map = proxy.map
@@ -1377,6 +1410,7 @@ final class MapboxPuckFeed {
         transit.install(on: proxy.map)
         transitRoute.install(on: proxy.map)
         liveBuses.install(on: proxy.map)
+        liveCameras.install(on: proxy.map)
     }
 
     /// For a map held directly, as the car's is.

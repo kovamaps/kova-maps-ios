@@ -3,8 +3,8 @@ import Foundation
 import Observation
 import OSLog
 
-/// Speed, red-light and toll cameras around the driver, plus traffic webcams, from real
-/// sources — never invented.
+/// Speed, red-light and toll cameras around the driver, from real sources — never invented.
+/// Traffic webcams are another thing altogether: `LiveCamerasModel`.
 ///
 /// 1. **OpenStreetMap** (Overpass API), the same free, keyless endpoint the speed limit sign
 ///    already uses. Cameras are mapped as `highway=speed_camera` nodes and as the `device` of an
@@ -20,10 +20,8 @@ import OSLog
 ///
 /// 3. **Toll points** from OSM too: cashless gantries (`highway=toll_gantry`, or the device of an
 ///    `enforcement=toll` relation) and plazas (`barrier=toll_booth`).
-/// 4. **NYC DOT's traffic cameras** (webcams.nyctmc.org, public and keyless), with a live still
-///    for each. Drawn on the map, never alerted on — see `CameraType.alertsDriver`.
 ///
-/// 5. **The cameras bundled with the app** (`SpeedCameraBundle`): the same OpenStreetMap cameras
+/// 4. **The cameras bundled with the app** (`SpeedCameraBundle`): the same OpenStreetMap cameras
 ///    for the whole world as of the build, shown at once and kept until a live answer replaces
 ///    them, plus the sites cities, states and two countries list themselves, which no live source has.
 ///
@@ -94,28 +92,10 @@ final class SpeedCameraService {
     nonisolated static let tileDegrees = 0.02
     private static let maxRememberedAreas = 4
 
-    /// NYC's camera list changes rarely; a day-old copy is fine and a week-old one beats none.
-    private static let trafficCameraCache = DiskCache<[StoredCamera]>(
-        name: "nyc-traffic-cameras",
-        ttl: 24 * 3600,
-        retention: 7 * 24 * 3600
-    )
-    private static let trafficCameraKey = "all"
-    private static let nycTrafficCameraList = URL(string: "https://webcams.nyctmc.org/api/cameras")!
-    /// Roughly the five boroughs plus a margin; outside it the list has nothing to offer.
+    /// Roughly the five boroughs plus a margin.
     nonisolated static func isNearNewYorkCity(_ coordinate: CLLocationCoordinate2D) -> Bool {
         (40.40...41.00).contains(coordinate.latitude) && (-74.35...(-73.60)).contains(coordinate.longitude)
     }
-    private var trafficCameras: [SpeedCamera] = []
-    private var trafficCameraTask: Task<Void, Never>?
-    private var trafficCamerasLoaded = false
-    /// The last few areas asked about near New York, kept apart from `areas`: traffic cameras
-    /// show around the driver whether or not Overpass answered for the speed cameras there.
-    private var trafficAreas: [String] = []
-    /// After a failed list fetch: the next try waits a minute, then ten.
-    private var trafficRetryAt: Date = .distantPast
-    private var trafficFailures = 0
-
     /// The public Overpass servers, tried in turn. One busy server (they answer 429/504 at
     /// rush hour) left the map without cameras; the next one usually has room.
     nonisolated static let overpassEndpoints = [
@@ -144,8 +124,8 @@ final class SpeedCameraService {
             reports = Self.loadReports(from: reportStore, now: now())
         }
         publish()
-        // Tower's switch flipped: the list made again at once, so tolls and webcams go (or come
-        // back) while parked too, not on the next fix.
+        // Tower's switch flipped: the list made again at once, so tolls go (or come back) while
+        // parked too, not on the next fix.
         flagObserver = NotificationCenter.default.addObserver(forName: RemoteFlags.didChange, object: nil, queue: nil) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self, self.publishedTollsAndTraffic != RemoteFlags.allows(.tollTrafficCameras) else { return }
@@ -176,15 +156,6 @@ final class SpeedCameraService {
         // come back (or go) on this fix, not when the car next crosses into a new area.
         if publishedTollsAndTraffic != RemoteFlags.allows(.tollTrafficCameras) { publish() }
         let key = Self.tileKey(for: coordinate)
-        if Self.isNearNewYorkCity(coordinate), RemoteFlags.allows(.tollTrafficCameras) {
-            loadTrafficCamerasIfNeeded()
-            if trafficAreas.first != key {
-                trafficAreas.removeAll { $0 == key }
-                trafficAreas.insert(key, at: 0)
-                if trafficAreas.count > Self.maxRememberedAreas { trafficAreas.removeLast(trafficAreas.count - Self.maxRememberedAreas) }
-                publish()
-            }
-        }
         if inFlightKey == key { return }
         // A partial area is asked again, with its cameras left up until the answer replaces them.
         var retrying = false
@@ -524,61 +495,6 @@ final class SpeedCameraService {
                            bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]))
     }
 
-    // MARK: Traffic cameras (NYC DOT)
-
-    private func loadTrafficCamerasIfNeeded() {
-        guard !trafficCamerasLoaded, trafficCameraTask == nil, now() >= trafficRetryAt else { return }
-        trafficCameraTask = Task { [weak self] in
-            await self?.loadTrafficCameras()
-            self?.trafficCameraTask = nil
-        }
-    }
-
-    private func loadTrafficCameras() async {
-        let cached = await Self.trafficCameraCache.cached(forKey: Self.trafficCameraKey)
-        if let cached { trafficCameras = cached.value.map(\.camera); publish() }
-        if let cached, cached.isFresh { trafficCamerasLoaded = true; return }
-        var request = URLRequest(url: Self.nycTrafficCameraList)
-        request.timeoutInterval = 20
-        guard let (data, response) = try? await session.data(for: request),
-              let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
-              let cameras = try? Self.parseNYCTrafficCameras(data) else {
-            Logger.speedCameras.error("NYC traffic camera list unavailable")
-            trafficRetryAt = now().addingTimeInterval(trafficFailures == 0 ? 60 : 600)
-            trafficFailures += 1
-            return
-        }
-        trafficFailures = 0
-        trafficCamerasLoaded = true
-        trafficCameras = cameras
-        await Self.trafficCameraCache.store(cameras.map(StoredCamera.init), forKey: Self.trafficCameraKey)
-        publish()
-    }
-
-    private struct NYCCamera: Decodable {
-        let id: String
-        let name: String?
-        let latitude: Double?
-        let longitude: Double?
-        let isOnline: String?
-        let imageUrl: String?
-    }
-
-    /// The NYC DOT list, online cameras only: an offline one would open on a dead picture.
-    nonisolated static func parseNYCTrafficCameras(_ data: Data) throws -> [SpeedCamera] {
-        try JSONDecoder().decode([NYCCamera].self, from: data).compactMap { camera in
-            guard camera.isOnline?.lowercased() == "true",
-                  let lat = camera.latitude, let lon = camera.longitude,
-                  (-90...90).contains(lat), (-180...180).contains(lon),
-                  let image = camera.imageUrl.flatMap(URL.init(string:)), image.scheme == "https",
-                  let uuid = UUID(uuidString: camera.id) else { return nil }
-            let type = SpeedCamera.CameraType.trafficCamera
-            return SpeedCamera(id: uuid, coordinate: CLLocationCoordinate2D(latitude: lat, longitude: lon),
-                               headingDegrees: 0, beamAngle: 360, rangeMeters: type.defaultRangeMeters,
-                               type: type, name: camera.name, liveImageURL: image)
-        }
-    }
-
     // MARK: Parsing
 
     private struct OverpassResponse: Decodable {
@@ -875,7 +791,6 @@ final class SpeedCameraService {
     private func publish() {
         publishedTollsAndTraffic = RemoteFlags.allows(.tollTrafficCameras)
         cameras = Self.combined(reports: reports, areas: areas.map(\.cameras), official: areas.map(\.official), city: areas.map(\.city),
-                                traffic: trafficCameras, trafficAreas: trafficAreas,
                                 tollsAndTraffic: publishedTollsAndTraffic)
     }
 
@@ -889,11 +804,9 @@ final class SpeedCameraService {
     /// What to draw from what is held. Each area merges its own toll lanes, but a gantry on an
     /// area's edge has nodes in two areas, each with its own representative: merged again across
     /// all of them, so it is one camera with one id (the lowest OSM id in the group) and its
-    /// warning is said once. Traffic cameras only around the areas asked about, not all of New
-    /// York's at once. With Tower's switch off, no tolls and no traffic cameras.
+    /// warning is said once. With Tower's switch off, no tolls.
     nonisolated static func combined(reports: [SpeedCamera], areas: [[SpeedCamera]], official: [[SpeedCamera]] = [],
-                                     city: [[SpeedCamera]] = [], traffic: [SpeedCamera],
-                                     trafficAreas: [String], tollsAndTraffic: Bool) -> [SpeedCamera] {
+                                     city: [[SpeedCamera]] = [], tollsAndTraffic: Bool) -> [SpeedCamera] {
         // Areas overlap: the same camera can be held twice. A toll held twice may carry different
         // lanes in each (each area saw its own share of the gantry): its points are pooled, not
         // the second copy dropped, whichever area came first.
@@ -907,16 +820,13 @@ final class SpeedCameraService {
                 mapped.append(camera)
             }
         }
-        let nearby = tollsAndTraffic ? traffic.filter { camera in
-            trafficAreas.contains { areaContains($0, camera.coordinate) }
-        } : []
         var seenOfficial = Set<UUID>()
         let agency = official.flatMap { $0 }.filter { seenOfficial.insert($0.id).inserted }
         var seenCity = Set<UUID>()
         let sites = city.flatMap { $0 }.filter { seenCity.insert($0.id).inserted }
         let fixed = addingOfficial(agency, to: addingOfficial(sites, to: mergingTollLanes(mapped), within: cityReach))
         var shown = Set<UUID>()
-        return (reports + fixed + nearby).filter { shown.insert($0.id).inserted }
+        return (reports + fixed).filter { shown.insert($0.id).inserted }
     }
 
     /// Whether `coordinate` is in the 3×3 block of tiles an area key fetched.
@@ -945,7 +855,6 @@ private struct StoredCamera: Codable {
     let maxSpeedKph: Int?
     let reportedAt: Date?
     let name: String?
-    let liveImageURL: URL?
     /// A merged toll's other points as [latitude, longitude]; absent in caches from before.
     let members: [[Double]]?
     let watchesNamedTraffic: Bool?
@@ -961,7 +870,6 @@ private struct StoredCamera: Codable {
         maxSpeedKph = camera.maxSpeedKph
         reportedAt = camera.reportedAt
         name = camera.name
-        liveImageURL = camera.liveImageURL
         watchesNamedTraffic = camera.watchesNamedTraffic ? true : nil
         members = camera.members.isEmpty ? nil : camera.members.map { [$0.latitude, $0.longitude] }
     }
@@ -976,8 +884,7 @@ private struct StoredCamera: Codable {
             type: type,
             maxSpeedKph: maxSpeedKph,
             reportedAt: reportedAt,
-            name: name,
-            liveImageURL: liveImageURL
+            name: name
         )
         camera.watchesNamedTraffic = watchesNamedTraffic ?? false
         camera.members = (members ?? []).compactMap { $0.count == 2 ? CLLocationCoordinate2D(latitude: $0[0], longitude: $0[1]) : nil }

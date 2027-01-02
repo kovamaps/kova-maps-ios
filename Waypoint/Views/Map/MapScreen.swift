@@ -204,8 +204,12 @@ struct MapScreen: View {
     @State private var speedSignHeight: CGFloat = 96
     /// Whether speed-camera and speed-trap warnings are legal where the phone is.
     @State private var cameraWarningRegion = CameraWarningRegion.shared
-    /// The traffic camera whose live picture is open.
-    @State private var liveTrafficCamera: SpeedCamera?
+    /// The Live Cameras layer: public traffic cameras, their pictures docked under the map.
+    @State private var liveCameras = LiveCamerasModel()
+    @AppStorage(Preferences.liveCamerasKey) private var showsLiveCameras = false
+    @AppStorage(Preferences.liveCamerasFoldedKey) private var liveCamerasFolded = true
+    /// The dock as last measured, with its gap; the map's controls stand above it.
+    @State private var liveCameraDockHeight: CGFloat = 0
     @State private var trafficSignals = TrafficSignalService()
     @State private var treeCover = TreeCoverService()
     @State private var greenCover = GreenCoverService()
@@ -299,7 +303,6 @@ struct MapScreen: View {
     // reads them through `Preferences.alerts(for:)`.
     @AppStorage(Preferences.speedCameraAlertsKey) private var observedSpeedCameraAlerts = true
     @AppStorage(Preferences.tollAlertsKey) private var observedTollAlerts = true
-    @AppStorage(Preferences.showsTrafficCamerasKey) private var observedTrafficCameras = true
     @State private var commandedPitch: CGFloat?
     @State private var commandedPitchUntil = Date.distantPast
     /// Bumped by every map gesture, so only the last one's timer brings the route camera back.
@@ -778,6 +781,7 @@ struct MapScreen: View {
                         Task { await speedLimitService.refreshIfNeeded(at: onRoad, onTrustedRoad: trusted, mayLookUp: mayLookUp) }
                     }
                     if navigationViewModel.travelMode == .automobile {
+                        liveCameras.drove(to: navigationViewModel.matchedCoordinate ?? location.coordinate)
                         currentRoad.refresh(at: navigationViewModel.matchedCoordinate ?? location.coordinate)
                     }
                     if !isCameraUserControlled {
@@ -799,8 +803,7 @@ struct MapScreen: View {
                     } else if cameraAlerts.isWarning {
                         cameraAlerts.hideCurrent()
                     }
-                    // Traffic webcams are drawn on their own terms (Tower's switch), not the
-                    // enforcement-alert setting, so their area is loaded either way.
+                    // Loaded with the alerts off too: the switches only decide what is shown.
                     if navigationViewModel.travelMode == .automobile {
                         // The raw fix, as the alert centre uses: two positions either side of a tile edge
                         // reordered the held areas twice a fix.
@@ -1311,7 +1314,6 @@ struct MapScreen: View {
                 fasterRoute = nil
                 isStepListExpanded = false
                 isTripListExpanded = false
-                liveTrafficCamera = nil
                 // Every way a trip ends lands here, including the End button on the car screen,
                 // so the clean-up can't depend on which button was pressed.
                 speedLimitService.reset()
@@ -1411,7 +1413,7 @@ struct MapScreen: View {
     /// How much room the bottom controls need to clear whatever is docked below them — the
     /// driving bar, or the transit card when a transit trip is running.
     private var bottomControlClearance: CGFloat {
-        (isTransitTrip ? transitCardHeight : navBarHeight) + 14
+        (isTransitTrip ? transitCardHeight : navBarHeight) + 14 + (showsLiveCameraDock ? liveCameraDockHeight : 0)
     }
 
     private var isTransitTrip: Bool { navigationViewModel.route.map { !$0.transitSteps.isEmpty } ?? false }
@@ -1858,6 +1860,13 @@ struct MapScreen: View {
             transit: { transitMap.content },
             transitRoute: { transitRouteContent },
             liveBuses: { liveBusContent },
+            liveCameras: { liveCameraMarks },
+            onSelectLiveCamera: selectLiveCamera,
+            onOpenLiveCameraCount: { coordinate, distance in
+                Haptics.tap()
+                trackingMode = .off
+                flyCamera(to: coordinate, distance: distance)
+            },
             hidesPlaceLabels: drawsSystemwideTransit && !transitMap.stations.isEmpty
                 && (currentCamera?.distance ?? .infinity) < TransitNetwork.stationNamesMaxCameraDistance,
             flattenBuildings: indoor.drawsOwnFloorPlan || airportIndoor.isShowing,
@@ -1887,7 +1896,8 @@ struct MapScreen: View {
             refitsFramedRoute: directionsViewModel.isActive && !navigationViewModel.isActive,
             ornamentBottomInset: max(keyboardOrnamentLift, isSearchSheetPresented
                 ? screenHeight * sheetCoveredFraction + 8
-                : (searchViewModel.activeGuide != nil ? 8 + guideStripHeight : 8)),
+                : (searchViewModel.activeGuide != nil ? 8 + guideStripHeight
+                   : 8 + (showsLiveCameraDock && !isWideLayout ? liveCameraDockHeight : 0))),
             ornamentLeadingInset: ornamentLeadingInset,
             // Measured from the map's safe area (Mapbox pins ornaments to its layout guide), so
             // 8 already clears the home indicator on an iPhone on its side. Above the transit
@@ -2075,7 +2085,7 @@ struct MapScreen: View {
     /// Browse and Look Around did nothing, and then opened by themselves once the card had gone.
     private func mapModals(isHost: Bool) -> MapModals<some View> {
         MapModals(isHost: isHost, isShowingDirectory: $isShowingVenueDirectory, lookAround: $lookAround,
-                  trafficCamera: $liveTrafficCamera, resumableTrip: $resumableTrip,
+                  resumableTrip: $resumableTrip,
                   isBusy: navigationViewModel.isActive || directionsViewModel.isActive, resume: resume) {
             IndoorDirectoryView(venueName: indoor.directoryTitle, pois: indoor.directoryPOIs,
                                 countsFromZeroSettled: indoor.directoryCountsFromZero,
@@ -2303,23 +2313,19 @@ struct MapScreen: View {
         }
         // Reported incidents — this driver's and, when signed in, everyone else's from
         // the last couple of hours.
-        // Tolls and traffic cameras near the drive, as small sign-like tiles (`CameraMarker`), and
-        // the camera being warned about. The other enforcement cameras are the map's own symbols
+        // Tolls near the drive, as small sign-like tiles (`CameraMarker`), and the camera being
+        // warned about. The other enforcement cameras are the map's own symbols
         // (`MapboxCameraPins`).
         // Only while driving a route, so the map at rest stays as clean as it was.
         // Each kind only while its switch in Settings is on.
         if navigationViewModel.isActive, tripMode == .automobile {
             let key = CameraMarkerCache.Key(revision: speedCameras.revision,
                 enforcement: observedSpeedCameraAlerts && cameraWarningRegion.allowsEnforcementWarnings,
-                tolls: observedTollAlerts, traffic: observedTrafficCameras,
-                miles: Preferences.usesMiles(), ahead: cameraAlerts.shown)
-            let selection = $liveTrafficCamera
+                tolls: observedTollAlerts, miles: Preferences.usesMiles(), ahead: cameraAlerts.shown)
             let markers = markerCache.markers(key: key, cameras: speedCameras.cameras) { camera in
                 let warning = key.ahead?.cameraID == camera.id ? key.ahead : nil
                 return MapViewAnnotation(coordinate: camera.coordinate) {
                     CameraMarker(camera: camera, usesMiles: key.miles, warning: warning)
-                        .onTapGesture { if camera.liveImageURL != nil { selection.wrappedValue = camera } }
-                        .accessibilityAddTraits(camera.liveImageURL != nil ? .isButton : [])
                 }
                 .allowOverlap(warning != nil)
                 .priority(warning != nil ? 10 : 0)
@@ -2542,6 +2548,7 @@ struct MapScreen: View {
             || context.camera.distance > IndoorZoomGate.exitDistance {
             directoryPick = nil
         }
+        liveCameras.mapMoved(to: liveCameraWindow(context))
         indoor.cameraChanged(center: context.region.center, distance: context.camera.distance)
         let indoorModel = indoor
         venueTargets.cameraChanged(region: context.region, venues: VenueDirectory.shared.venues,
@@ -3964,9 +3971,30 @@ struct MapScreen: View {
                     }
                 }
             }
-            .overlay(alignment: .bottom) { browsePill(hidden: false, besideColumn: Self.homeColumnWidth) }
+            .overlay(alignment: .bottom) {
+                // Nothing of the row's own height to go by: the pills and a wide window's dock
+                // rise from its foot, between the two columns.
+                VStack(spacing: 8) {
+                    browsePill(hidden: false, besideColumn: Self.homeColumnWidth, bottom: 0)
+                    if showsLiveCameras, liveCameras.isAllowed, !showsLiveCameraDock {
+                        LiveCameraPill(count: liveCameras.count) {
+                            Haptics.tap()
+                            foldLiveCameras(false)
+                        }
+                        .padding(.horizontal, Self.homeColumnWidth + 8)
+                        .transition(.scale.combined(with: .opacity))
+                    }
+                    if showsLiveCameraDock, isWideLayout {
+                        liveCameraDock.frame(maxWidth: 420).padding(.horizontal, Self.homeColumnWidth + 8)
+                    }
+                }
+                .padding(.bottom, showsLiveCameraDock && isWideLayout ? 40 : Self.creditsClearance)
+            }
             .padding(.horizontal, isWideLayout ? Self.wideCornerInset : 12)
             .padding(.bottom, 12)
+            if showsLiveCameraDock, !isWideLayout {
+                liveCameraDock.padding(.horizontal, 12)
+            }
             floorBanner
         }
         .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: searchViewModel.showSearchHereButton)
@@ -4129,13 +4157,13 @@ struct MapScreen: View {
     /// docked beside it. The same room is kept on both sides, for the wider of the control
     /// columns, so it stays in the middle whichever of them is up.
     @ViewBuilder
-    private func browsePill(hidden: Bool, besideColumn columnWidth: CGFloat) -> some View {
+    private func browsePill(hidden: Bool, besideColumn columnWidth: CGFloat, bottom: CGFloat = MapScreen.creditsClearance) -> some View {
         if let venue = indoor.browseTitle, !hidden, mapShowsAboveSheet {
             IndoorBrowseButton(venueName: venue) {
                 Haptics.tap()
                 isShowingVenueDirectory = true
             }
-            .padding(.bottom, Self.creditsClearance)
+            .padding(.bottom, bottom)
             .padding(.leading, max(0, topNoticeLeading - 4) + columnWidth + 8)
             // The location and map-mode pair stands in the status column beside a card, outside
             // this row: nothing to keep clear of there.
@@ -4312,7 +4340,6 @@ struct MapScreen: View {
     /// Which cameras get a marker during a drive.
     nonisolated static func cameraMarkers(_ cameras: [SpeedCamera], alertsOn: Bool, tollsAndTraffic: Bool) -> [SpeedCamera] {
         cameras.filter { camera in
-            if camera.type == .trafficCamera { return tollsAndTraffic }
             if camera.type.isToll { return tollsAndTraffic && alertsOn }
             return alertsOn
         }
@@ -4382,6 +4409,93 @@ struct MapScreen: View {
                             line: (navigationViewModel.isActive ? navigationViewModel.route : directionsViewModel.selectedRoute)?.coordinates ?? [],
                             held: speedCameras)
         }
+        // The layer switched on or off, a trip begun or ended, or its route changed.
+        ObservedChange<LiveCamerasModel.Scope>(value: { liveCameraScope }, initial: true) { _, scope in
+            withAnimation(reduceMotion ? nil : .smooth(duration: 0.3)) {
+                liveCameras.show(scope, line: navigationViewModel.route?.coordinates ?? [])
+            }
+        }
+    }
+
+    private var liveCameraScope: LiveCamerasModel.Scope {
+        guard showsLiveCameras, liveCameras.isAllowed else { return .off }
+        if navigationViewModel.isActive {
+            guard tripMode == .automobile, let route = navigationViewModel.route else { return .off }
+            return .drive(id: route.id, revision: navigationViewModel.geometryRevision)
+        }
+        return directionsViewModel.isActive || searchViewModel.activeGuide != nil ? .off : .browse
+    }
+
+    private var liveCameraMarks: LiveCameraMarks {
+        guard liveCameras.scope != .off else { return LiveCameraMarks() }
+        let isDrive = liveCameras.scope.isDrive
+        // Folded, no pictures stand for the pins: dots are enough. A drive's pins are all it has.
+        let pins = isDrive || showsLiveCameraDock ? liveCameras.sites.map(\.camera) : []
+        return LiveCameraMarks(all: isDrive ? [] : liveCameras.all, revision: liveCameras.revision,
+                               shown: pins, open: liveCameras.open, isDrive: isDrive)
+    }
+
+    /// The strip unfolded, or a picture open: while the map is in front, and on a drive.
+    private var showsLiveCameraDock: Bool {
+        guard liveCameras.scope != .off, !liveCamerasFolded || liveCameras.open != nil else { return false }
+        return liveCameras.scope.isDrive ? !isTripListExpanded : !isSearchSheetPresented && !isShowingSearchScreen
+    }
+
+    private var liveCameraDock: some View {
+        LiveCameraDock(model: liveCameras,
+                       // Short enough to leave a map above it on the smallest phones.
+                       pictureHeight: navigationViewModel.isActive ? min(150, max(80, screenHeight * 0.2))
+                           : isWideLayout ? min(180, max(90, screenHeight * 0.26)) : min(200, screenHeight * 0.25),
+                       onFold: { foldLiveCameras(true) },
+                       onTurnOff: {
+                           Haptics.tap()
+                           showsLiveCameras = false
+                       },
+                       onOpen: openLiveCamera)
+            .padding(.bottom, 8)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                withAnimation(reduceMotion ? nil : .smooth(duration: 0.3)) { liveCameraDockHeight = height }
+            }
+            .transition(.move(edge: .bottom).combined(with: .opacity))
+    }
+
+    private func foldLiveCameras(_ folded: Bool) {
+        withAnimation(reduceMotion ? nil : .smooth(duration: 0.3)) { liveCamerasFolded = folded }
+    }
+
+    /// A camera tapped on the map.
+    private func selectLiveCamera(_ id: String) {
+        // The dock stands where a place's card does.
+        if !navigationViewModel.isActive, searchViewModel.selectedResult != nil { searchViewModel.clearSelection() }
+        guard let camera = liveCameras.camera(id: id) else { return }
+        openLiveCamera(camera)
+    }
+
+    private func openLiveCamera(_ camera: LiveCamera) {
+        Haptics.tap()
+        withAnimation(reduceMotion ? nil : .smooth(duration: 0.3)) { liveCameras.open(camera) }
+        // On a drive the map stays with the car.
+        guard !navigationViewModel.isActive, let now = movingCamera.camera ?? currentCamera,
+              let centre = LiveCamerasModel.centre(showing: camera.coordinate, from: now.centerCoordinate, distance: now.distance,
+                                                   heading: now.heading, pitch: now.pitch) else { return }
+        trackingMode = .off
+        flyCamera(to: centre, distance: now.distance, pitch: now.pitch, heading: now.heading)
+    }
+
+    /// The part of the map to look for cameras in: between the search field and the tab bar or dock.
+    private func liveCameraWindow(_ context: MapboxCameraContext) -> LiveCamerasModel.Window {
+        let region = context.region
+        let box = CameraBox(south: region.center.latitude - region.span.latitudeDelta / 2, west: region.center.longitude - region.span.longitudeDelta / 2,
+                            north: region.center.latitude + region.span.latitudeDelta / 2, east: region.center.longitude + region.span.longitudeDelta / 2)
+        // Turned or tilted, the top of the screen is no longer the box's north.
+        guard abs(context.camera.heading) < 2, context.camera.pitch < 2 else {
+            return LiveCamerasModel.Window(box: box, centre: region.center, zoom: context.zoom)
+        }
+        let whole = max(screenHeight + topSafeArea + 83, 1), height = box.north - box.south
+        let seen = CameraBox(south: box.south + height * (83 + (showsLiveCameraDock && !isWideLayout ? liveCameraDockHeight : 0)) / whole, west: box.west,
+                             north: box.north - height * (topSafeArea + homeChromeHeight) / whole, east: box.east)
+        return LiveCamerasModel.Window(box: seen, centre: CLLocationCoordinate2D(latitude: (seen.south + seen.north) / 2, longitude: region.center.longitude),
+                                       zoom: context.zoom)
     }
 
     private struct CameraPinsTrigger: Equatable {
@@ -4648,6 +4762,15 @@ struct MapScreen: View {
                             ? "Recenters on your route. Tap again to switch between north-up and heading-up."
                             : "Switches between north-up and heading-up route tracking")
 
+                        // The strip folded away, beside it: nothing at all with no camera ahead.
+                        if liveCameras.scope.isDrive, !showsLiveCameraDock, liveCameras.count > 0 {
+                            LiveCameraTripButton(count: liveCameras.count) {
+                                Haptics.tap()
+                                foldLiveCameras(false)
+                            }
+                            .transition(.scale.combined(with: .opacity))
+                        }
+
                         Spacer()
 
                         if !buttonsOnStatusColumn, !buttonsBesideCard {
@@ -4871,13 +4994,19 @@ struct MapScreen: View {
                             RoadNamePill(name: road)
                                 // Center above the trip bar. Equal insets keep long names
                                 // clear of the recenter button and Mapbox credits on phones.
-                                .padding(.horizontal, isWideLayout ? 0 : 112)
+                                .padding(.horizontal, isWideLayout ? 0 : liveCameras.scope.isDrive && !showsLiveCameraDock ? 126 : 112)
                                 .padding(.bottom, 8)
                                 .frame(maxWidth: isWideLayout ? Self.wideNavigationWidth : .infinity)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .modifier(FadesUnderTripList(pull: tripListPull, isExpanded: isTripListExpanded))
                                 .transition(.opacity)
                                 .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: road)
+                        }
+                        if showsLiveCameraDock {
+                            liveCameraDock
+                                .padding(.horizontal, 10)
+                                .frame(maxWidth: isWideLayout ? Self.wideNavigationWidth : .infinity)
+                                .frame(maxWidth: .infinity, alignment: .leading)
                         }
                         NavigationBottomBar(
                             arrival: navigationViewModel.formattedArrival,
@@ -5324,7 +5453,6 @@ private struct MapModals<Directory: View>: ViewModifier {
     let isHost: Bool
     @Binding var isShowingDirectory: Bool
     @Binding var lookAround: LookAroundSelection?
-    @Binding var trafficCamera: SpeedCamera?
     @Binding var resumableTrip: ActiveTripStore.ResumeOffer?
     /// On a trip, or looking at a route.
     let isBusy: Bool
@@ -5336,11 +5464,6 @@ private struct MapModals<Directory: View>: ViewModifier {
             .sheet(isPresented: Binding(get: { isHost && isShowingDirectory },
                                         set: { if !$0 { isShowingDirectory = false } }), content: directory)
             .fullScreenCover(item: hosted($lookAround)) { LookAroundScenePresenter(scene: $0.scene) }
-            .sheet(item: hosted($trafficCamera)) { camera in
-                TrafficCameraSheet(camera: camera)
-                    .presentationDetents([.medium])
-                    .presentationDragIndicator(.visible)
-            }
             // Apple offers a trip back the same way after its app is killed mid-drive: the route
             // is still good, and re-finding it needs signal the car may not have. Never from the
             // trip's own overlay: it is offered only when there is no trip, and then that isn't up.
@@ -5723,7 +5846,7 @@ private struct SheetAndKeyboardTracking: ViewModifier {
 final class CameraMarkerCache {
     struct Key: Equatable {
         let revision: Int
-        let enforcement, tolls, traffic, miles: Bool
+        let enforcement, tolls, miles: Bool
         let ahead: ShownCameraWarning?
     }
     struct Marker: Identifiable {
@@ -5740,7 +5863,6 @@ final class CameraMarkerCache {
             let enabled = switch CameraAlertGroup(camera.type) {
             case .enforcement: key.enforcement && key.ahead?.cameraID == camera.id
             case .tolls: key.tolls
-            case .trafficCameras: key.traffic
             }
             return enabled ? Marker(id: camera.id, annotation: build(camera)) : nil
         }

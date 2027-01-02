@@ -62,14 +62,11 @@ enum CameraAlertGroup: CaseIterable {
     case enforcement
     /// Toll gantries and plazas.
     case tolls
-    /// DOT traffic-watch cameras: shown on the map with their live picture, never spoken.
-    case trafficCameras
 
     init(_ type: SpeedCamera.CameraType) {
         switch type {
         case .speedTrap, .redLight, .redLightSpeed, .averageSpeed, .fixedRadar: self = .enforcement
         case .tollGantry, .tollBooth: self = .tolls
-        case .trafficCamera: self = .trafficCameras
         }
     }
 }
@@ -102,7 +99,11 @@ enum Preferences {
     static let speedCameraAlertsKey = "waypoint.speedCameraAlerts"
     static let tollAlertsKey = "waypoint.tollAlerts"
     static let cameraSwitchesMigratedKey = "waypoint.cameraSwitchesMigrated"
-    static let showsTrafficCamerasKey = "waypoint.showsTrafficCameras"
+    /// The Live Cameras layer. Not the key its New York pins had ("waypoint.showsTrafficCameras"),
+    /// which was on unless turned off: this layer starts off for everyone.
+    static let liveCamerasKey = "waypoint.liveCameras"
+    /// Whether their pictures are folded into a button.
+    static let liveCamerasFoldedKey = "waypoint.liveCamerasFolded"
     static let voiceVolumeKey = "waypoint.voiceVolume"
     /// `AVSpeechSynthesisVoice.identifier`, or empty for the phone's own voice for its language.
     static let voiceIdentifierKey = "waypoint.voiceIdentifier"
@@ -146,20 +147,17 @@ enum Preferences {
     static func showsTraffic(_ defaults: UserDefaults = .standard) -> Bool { bool(showsTrafficKey, default: true, defaults) }
     static func speedCameraAlerts(_ defaults: UserDefaults = .standard) -> Bool { bool(speedCameraAlertsKey, default: true, defaults) }
     static func tollAlerts(_ defaults: UserDefaults = .standard) -> Bool { bool(tollAlertsKey, default: true, defaults) }
-    static func showsTrafficCameras(_ defaults: UserDefaults = .standard) -> Bool { bool(showsTrafficCamerasKey, default: true, defaults) }
+    static func liveCameras(_ defaults: UserDefaults = .standard) -> Bool { bool(liveCamerasKey, default: false, defaults) }
 
-    /// Run once at launch. Before tolls and traffic cameras had their own switches, Speed Camera
-    /// Alerts covered every camera. Someone who turned that off gets the two new switches stored
-    /// off too, once, so they don't start hearing toll alerts; from then on each switch is its own.
+    /// Run once at launch. Before tolls had their own switch, Speed Camera Alerts covered every
+    /// camera. Someone who turned that off gets the toll switch stored off too, once, so they
+    /// don't start hearing toll alerts; from then on each switch is its own.
     static func migrate(_ defaults: UserDefaults = .standard) {
         // Recorded on the first launch with these switches, fresh install or not: run again, a
         // new user who later turned speed cameras off would lose tolls they never touched.
         guard !defaults.bool(forKey: cameraSwitchesMigratedKey) else { return }
         if defaults.object(forKey: speedCameraAlertsKey) != nil {
-            let old = speedCameraAlerts(defaults)
-            for key in [tollAlertsKey, showsTrafficCamerasKey] where defaults.object(forKey: key) == nil {
-                defaults.set(old, forKey: key)
-            }
+            if defaults.object(forKey: tollAlertsKey) == nil { defaults.set(speedCameraAlerts(defaults), forKey: tollAlertsKey) }
         }
         // Marked last, so a launch cut short mid-way finishes the copy next time.
         defaults.set(true, forKey: cameraSwitchesMigratedKey)
@@ -196,14 +194,13 @@ enum Preferences {
         switch CameraAlertGroup(type) {
         case .enforcement: enforcementAllowed && speedCameraAlerts(defaults)
         case .tolls: tollAlerts(defaults)
-        case .trafficCameras: showsTrafficCameras(defaults)
         }
     }
 
     /// Any camera alert is on, so the cameras along the drive are worth fetching.
     static func anyCameraAlerts(_ defaults: UserDefaults = .standard,
                                 enforcementAllowed: Bool = CameraWarningRegion.enforcementWarningsAllowedNow) -> Bool {
-        (enforcementAllowed && speedCameraAlerts(defaults)) || tollAlerts(defaults) || showsTrafficCameras(defaults)
+        (enforcementAllowed && speedCameraAlerts(defaults)) || tollAlerts(defaults)
     }
 
     /// Whether drivers' speed-trap reports are shown and spoken. Reporting depends only on the country.

@@ -181,8 +181,7 @@ final class SpeedCameraFallbackTests: XCTestCase {
         let site = camera(0, type: .fixedRadar, named: true)
         let mapped = camera(90, type: .fixedRadar, named: false), light = camera(90, type: .redLight, named: false)
         let far = camera(200, type: .fixedRadar, named: false)
-        let shown = SpeedCameraService.combined(reports: [], areas: [[mapped, light, far]], city: [[site], [site]], traffic: [],
-                                                trafficAreas: [], tollsAndTraffic: true)
+        let shown = SpeedCameraService.combined(reports: [], areas: [[mapped, light, far]], city: [[site], [site]], tollsAndTraffic: true)
         XCTAssertEqual(Set(shown.map(\.id)), [site.id, light.id, far.id])
     }
 
